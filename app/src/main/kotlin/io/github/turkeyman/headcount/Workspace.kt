@@ -1,0 +1,89 @@
+package io.github.turkeyman.headcount
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.setValue
+import io.github.turkeyman.headcount.core.model.Address
+
+/** The lists of the navigator. Changing between them never changes what is open. */
+enum class Mode(val title: String, val icon: String) {
+    Attention("Attention", "attention"), Team("Team", "team"), Chats("Chats", "chats"), Tickets("Tickets", "tickets"), Knowledge("Knowledge", "knowledge")
+}
+
+/**
+ * What is open, and which of it shows.
+ *
+ * On a desk the web client lays open views side by side. A phone shows one at a time, so here the open views are
+ * a short row of tabs (the dock) that is always one tap away: several conversations stay in hand, each with its
+ * draft, and the navigator chooses what joins them. `showing` is null while the navigator itself is on screen.
+ *
+ * Back retraces: from a view to the one it was opened from, and at last to the navigator. It never closes a view
+ * and never discards a draft; only the close button does that.
+ */
+class Workspace(open: List<Address> = emptyList(), showing: Address? = null, trail: List<Address?> = emptyList(), mode: Mode = Mode.Attention, drafts: Map<String, String> = emptyMap()) {
+    var mode by mutableStateOf(mode)
+    /** The open views, in the order they were opened. The order does not change as they are used, so a tab stays where it was. */
+    var open by mutableStateOf(open); private set
+    var showing by mutableStateOf(showing); private set
+    /** What was showing before each step forward; null stands for the navigator. */
+    private var trail by mutableStateOf(trail)
+    /** What has been typed and not sent, by address. */
+    val drafts = mutableStateMapOf<String, String>().apply { putAll(drafts) }
+
+    /** Opens [address] and shows it. */
+    fun show(address: Address) {
+        if (address == showing) return
+        if (address !in open) open = open + address
+        trail = (trail + showing).takeLast(MAX_TRAIL)
+        showing = address
+    }
+
+    /** Opens [address] without leaving what is showing: the phone's "open beside". */
+    fun openBehind(address: Address) { if (address !in open) open = open + address }
+
+    /** Shows the navigator, leaving everything open. */
+    fun home() {
+        if (showing == null) return
+        trail = (trail + showing).takeLast(MAX_TRAIL)
+        showing = null
+    }
+
+    /** Steps back. False when there is nowhere to go back to, so the system may leave the app. */
+    fun back(): Boolean {
+        // Views closed since are skipped.
+        val at = trail.indexOfLast { it == null || it in open }
+        if (at < 0) { if (showing == null) return false; showing = null; trail = emptyList(); return true }
+        showing = trail[at]
+        trail = trail.take(at)
+        return true
+    }
+
+    fun close(address: Address) {
+        open = open - address
+        drafts.remove(address.key)
+        if (showing == address) { showing = null; back() }
+    }
+
+    fun closeAll() { open = emptyList(); showing = null; trail = emptyList(); drafts.clear() }
+
+    companion object {
+        private const val MAX_TRAIL = 32
+        private const val NONE = ""
+
+        /** Saved across rotation and the system reclaiming the app: what was open comes back, drafts included. */
+        val Saver: Saver<Workspace, Any> = listSaver(
+            save = { w -> listOf(w.open.map { it.key }, w.showing?.key ?: NONE, w.trail.map { it?.key ?: NONE }, w.mode.name, w.drafts.keys.toList(), w.drafts.values.toList()) },
+            restore = { saved ->
+                @Suppress("UNCHECKED_CAST")
+                val strings = saved as List<Any>
+                val keys = strings[4] as List<String>
+                val values = strings[5] as List<String>
+                Workspace((strings[0] as List<String>).map(::Address), (strings[1] as String).takeIf { it != NONE }?.let(::Address),
+                    (strings[2] as List<String>).map { key -> key.takeIf { it != NONE }?.let(::Address) }, Mode.valueOf(strings[3] as String), keys.zip(values).toMap())
+            },
+        )
+    }
+}

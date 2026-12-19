@@ -1,0 +1,298 @@
+// A made-up company, the same one the web client's sample shows. Nothing here comes from a server and nothing is saved:
+// changes are kept in memory so the interface can be tried, and are gone when the app closes.
+package io.github.turkeyman.headcount.core.sample
+
+import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.model.Account
+import io.github.turkeyman.headcount.core.model.Address
+import io.github.turkeyman.headcount.core.model.AgentState
+import io.github.turkeyman.headcount.core.model.Article
+import io.github.turkeyman.headcount.core.model.ArticleSummary
+import io.github.turkeyman.headcount.core.model.AttentionItem
+import io.github.turkeyman.headcount.core.model.AttentionKind
+import io.github.turkeyman.headcount.core.model.Chat
+import io.github.turkeyman.headcount.core.model.Decision
+import io.github.turkeyman.headcount.core.model.Effort
+import io.github.turkeyman.headcount.core.model.ItemKind
+import io.github.turkeyman.headcount.core.model.ItemState
+import io.github.turkeyman.headcount.core.model.LimitWindow
+import io.github.turkeyman.headcount.core.model.LogEntry
+import io.github.turkeyman.headcount.core.model.ModelOption
+import io.github.turkeyman.headcount.core.model.AgentContext
+import io.github.turkeyman.headcount.core.model.Memory
+import io.github.turkeyman.headcount.core.model.MemoryText
+import io.github.turkeyman.headcount.core.model.promptParts
+import io.github.turkeyman.headcount.core.model.AccountOptions
+import io.github.turkeyman.headcount.core.model.RecordEntry
+import io.github.turkeyman.headcount.core.model.SessionRecord
+import io.github.turkeyman.headcount.core.model.gathered
+import io.github.turkeyman.headcount.core.model.Running
+import io.github.turkeyman.headcount.core.model.Message
+import io.github.turkeyman.headcount.core.model.ModelInfo
+import io.github.turkeyman.headcount.core.model.Person
+import io.github.turkeyman.headcount.core.model.PersonKind
+import io.github.turkeyman.headcount.core.model.Pull
+import io.github.turkeyman.headcount.core.model.Snapshot
+import io.github.turkeyman.headcount.core.model.TicketDetail
+import io.github.turkeyman.headcount.core.model.TicketItem
+import io.github.turkeyman.headcount.core.model.TicketSummary
+import io.github.turkeyman.headcount.core.model.Warmth
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
+
+class SampleCompany : Company {
+    override val name = "Northwind Robotics"
+    override val isSample = true
+    override val me = Person("manu", "Manu", "Director", PersonKind.Human, AgentState.Human, null)
+
+    private val state = MutableStateFlow(Snapshot(people(), ATTENTION, DECISIONS, CHATS, tickets(), ARTICLES, pulls(), ACCOUNTS, MODELS))
+    override val snapshot: StateFlow<Snapshot> = state.asStateFlow()
+
+    private val conversations = MutableStateFlow(CONVERSATIONS)
+    private var nextMessage = 1000L
+
+    override fun messages(address: Address): Flow<List<Message>> = conversations.map { it[address.key].orEmpty() }.distinctUntilChanged()
+
+    override fun session(handle: String): Flow<SessionRecord?> = flowOf(listOf(
+        RecordEntry(1, "text", "user", null, "Carry on with ${state.value.person(handle)?.tickets?.firstOrNull() ?: "your work"}."),
+        RecordEntry(2, "text", "assistant", null, "The failing case is the reconnect path. I'll read the stream code first."),
+        RecordEntry(3, "call", null, "Read", "src/stream.ts"),
+        RecordEntry(4, "result", null, "Read", "export function stream(url) {\n  // reconnects after a drop\n}"),
+        RecordEntry(5, "call", null, "Bash", "npm test -- stream"),
+        RecordEntry(6, "result", null, "Bash", "14 passed, 2 failed\n  replay depth: expected 50, got 0"),
+        RecordEntry(7, "text", "assistant", null, "Two tests fail on **replay depth**. That needs a decision before going on."),
+    ).let { SessionRecord("S-1", it.size, it.size, gathered(it)) })
+
+    override fun activity(handle: String): Flow<List<LogEntry>> = flowOf(listOf(
+        LogEntry("09:06", "", "Stopped: waiting on D-14 — Blocked until the replay depth is decided."),
+        LogEntry("08:40", "", "T-425: reconnect path written, tests added"),
+        LogEntry("Yesterday", "", "Started T-425"),
+    ))
+
+    override fun context(handle: String): Flow<AgentContext> = flowOf(AgentContext(
+        promptParts("You are ${state.value.person(handle)?.name ?: handle}, working in the sample company.\n\n## Work through Headcount\n\nRead the ticket before working and keep its `now` current.\n\n## Role guidance\n\nWrite the smallest change that does the job, and say what you checked."),
+        listOf(Memory("Personal", "@$handle", "failing-check", "The check to rerun after the stream change"), Memory("Role: Coder", "coder", "migrations", "Extra checks for a migration")),
+    ))
+
+    override suspend fun memory(memory: Memory): MemoryText = MemoryText("**${memory.summary}.** This is a sample memory; a real one holds what the agent wrote down for later.", "2 days ago", "morgan")
+
+    override suspend fun tell(handle: String, text: String) {}
+
+    override suspend fun image(id: String): ByteArray? = null
+
+    override suspend fun running(handle: String): Running {
+        val person = state.value.person(handle)
+        val efforts = Effort.entries.map { it.name.lowercase() }
+        return Running("S-1".takeIf { person?.state != AgentState.Failed }, person?.account, person?.model, person?.effort?.name?.lowercase(),
+            ACCOUNTS.map { account -> AccountOptions(account.name, account.maker, account.fullest?.used,
+                MODELS.filter { it.maker == account.maker }.map { ModelOption(it.name, it.name, "", it.old && it.name != person?.model, efforts, "medium") }) })
+    }
+
+    override suspend fun runOn(handle: String, from: Running, account: String, model: String, effort: String?, handover: Boolean) {
+        state.update { now -> now.copy(people = now.people.map { p ->
+            if (p.handle == handle) p.copy(model = model, account = account, effort = Effort.entries.firstOrNull { it.name.equals(effort, ignoreCase = true) }) else p
+        }) }
+    }
+
+    override suspend fun cancelQueued(handle: String) {}
+
+    override suspend fun ticket(id: String): TicketDetail? = state.value.tickets.firstOrNull { it.id == id }?.let(::detailOf)
+
+    override suspend fun article(slug: String): Article? = state.value.articles.firstOrNull { it.slug == slug }?.let {
+        Article(it, listOf("## Summary", "A sample article. The real one is read from the company's knowledge base.",
+            "## Related", "See T-428 for the redesign and ask @steve about the client core.",
+            "- **Core**: everything that is not interface\n- *Interface*: what is drawn, and `nothing else`",
+            "| Part | Holds |\n|---|---|\n| core | model, session |\n| app | screens |").joinToString("\n\n"))
+    }
+
+    override suspend fun post(address: Address, text: String) {
+        conversations.update { all -> all + (address.key to all[address.key].orEmpty() + Message(nextMessage++, me.handle, "now", text)) }
+    }
+
+    override suspend fun answer(decision: String, choice: Int, note: String) {
+        val address = Address.decision(decision)
+        state.update { it.copy(decisions = it.decisions.filter { d -> d.id != decision }, attention = it.attention.filter { a -> a.address != address }) }
+    }
+
+    override suspend fun markRead(address: Address) {
+        state.update { now ->
+            now.copy(
+                people = now.people.map { if (it.handle == address.handle) it.copy(unread = 0) else it },
+                chats = now.chats.map { if (it.id == address.id) it.copy(unread = 0) else it },
+                attention = now.attention.filterNot { it.kind == AttentionKind.Chat && it.address == address },
+            )
+        }
+    }
+}
+
+private fun agent(handle: String, name: String, role: String, state: AgentState, reportsTo: String, account: String, model: String, effort: Effort, doing: String,
+                  tickets: List<String> = emptyList(), prs: List<String> = emptyList(), unread: Int = 0, warmth: Warmth? = null) =
+    Person(handle, name, role, PersonKind.Agent, state, reportsTo, unread, account, model, effort, doing, tickets, prs, warmth)
+
+private const val WORK = "Claude Max · work"
+private const val SPARE = "Claude Max · spare"
+private const val GPT = "ChatGPT Pro"
+private const val GEMINI = "Gemini Ultra"
+
+private fun people(): List<Person> = listOf(
+    Person("manu", "Manu", "Director", PersonKind.Human, AgentState.Human, null),
+    agent("morgan", "Morgan", "Engineering manager", AgentState.Working, "manu", WORK, "Opus 5.5", Effort.High, "Running the merge train", listOf("T-412"), listOf("186", "7")),
+    agent("riley", "Riley", "Server maintainer", AgentState.NeedsInput, "morgan", WORK, "Fable 5.2", Effort.Max, "Needs a decision: replay depth", listOf("T-425"), unread = 2),
+    agent("steve", "Steve", "Epic lead", AgentState.Working, "morgan", SPARE, "Fable 5.2", Effort.High, "Building the workspace frame", listOf("T-428", "T-437"), listOf("9")),
+    agent("ada", "Ada", "Coder", AgentState.NeedsInput, "steve", WORK, "Sonnet 5.5", Effort.Medium, "Asked for help: a staging test account", listOf("T-431"), listOf("186"), unread = 1),
+    agent("quinn", "Quinn", "Reviewer", AgentState.Paused, "morgan", GPT, "Sol", Effort.High, "Paused: weekly limit reached, resumes in 3 h", warmth = Warmth.Cold),
+    agent("jules", "Jules", "Coder", AgentState.Failed, "steve", SPARE, "Haiku 4.5", Effort.Low, "Could not start: no account available", listOf("T-433")),
+    Person("sasha", "Sasha", "Designer", PersonKind.Human, AgentState.Human, "manu"),
+) + crowd()
+
+private val CROWD = listOf("Nora", "Felix", "Iris", "Otto", "Lena", "Hugo", "Mira", "Theo", "Zoe", "Ravi", "Elsa", "Jonas", "Kira", "Milo", "Tess", "Abel", "Vera", "Luca")
+
+/** More agents, so the team is as full as a busy company's. Each is made the same way from its place in the list. */
+private fun crowd(): List<Person> {
+    val leads = listOf("ada", "steve", "riley", "morgan", "quinn")
+    val runs = listOf(WORK to "Sonnet 5.5", SPARE to "Haiku 5.5", GPT to "Terra", GEMINI to "Hydrogen", WORK to "Opus 5.5", GEMINI to "Carbon", GPT to "Luna")
+    val states = listOf(AgentState.Working to "Writing the change", AgentState.Working to "Running the tests", AgentState.Stopped to "Stopped: nothing assigned",
+        AgentState.Working to "Reading the review", AgentState.NeedsInput to "Asked for help: access to the repository", AgentState.Sleeping to "Asleep until its review returns",
+        AgentState.Paused to "Paused by its manager")
+    return CROWD.mapIndexed { i, name ->
+        val (account, model) = runs[i % runs.size]
+        val (state, doing) = states[i % states.size]
+        val busy = state == AgentState.Working || state == AgentState.NeedsInput
+        agent(name.lowercase(), name, if (i % 3 == 0) "Reviewer" else "Coder", state, leads[i % leads.size], account, model, Effort.entries[i % 4], doing,
+            if (busy) listOf("T-${441 + i}") else emptyList(), if (i % 4 == 1) listOf("${190 + i}") else emptyList(), if (i % 6 == 4) 1 else 0, if (i == 9) Warmth.None else null)
+    }
+}
+
+private fun pulls(): List<Pull> = (0 until 18).filter { it % 4 == 1 }.map { Pull("${190 + it}", "Sample change ${it + 1}", "T-${441 + it}", "in review", "ada") } + listOf(
+    Pull("186", "Sign in from a separately hosted client", "T-431", "in review", "ada"),
+    Pull("7", "Complete the client core", "T-428", "merged", "steve"),
+    Pull("9", "Frame of the new interface", "T-428", "draft", "steve"),
+)
+
+private val MODELS = listOf(
+    ModelInfo("Fable 5.2", "fable", "Anthropic", "Most capable"), ModelInfo("Opus 5.5", "opus", "Anthropic", "Deep work"),
+    ModelInfo("Sonnet 5.5", "sonnet", "Anthropic", "Everyday"), ModelInfo("Haiku 5.5", "haiku", "Anthropic", "Fast and light"),
+    ModelInfo("Haiku 4.5", "haiku", "Anthropic", "Older", old = true),
+    ModelInfo("Astra", "astra", "OpenAI", "Most capable"), ModelInfo("Sol", "sol", "OpenAI", "Deep work"),
+    ModelInfo("Terra", "terra", "OpenAI", "Everyday"), ModelInfo("Luna", "luna", "OpenAI", "Fast and light"),
+    ModelInfo("Carbon", "carbon", "Google", "Most capable"), ModelInfo("Neon", "neon", "Google", "Everyday"), ModelInfo("Hydrogen", "hydrogen", "Google", "Fast and light"),
+)
+
+private val ACCOUNTS = listOf(
+    Account(WORK, "Anthropic", listOf(LimitWindow("5 hours", "5h", 71, 66, "1 h 40 m"), LimitWindow("Week", "wk", 38, 57, "3 d"), LimitWindow("Week, Opus", "wk Opus", 64, 57, "3 d"))),
+    Account(SPARE, "Anthropic", listOf(LimitWindow("5 hours", "5h", 4, 3, "4 h 50 m"), LimitWindow("Week", "wk", 92, 86, "1 d"))),
+    Account(GPT, "OpenAI", listOf(LimitWindow("5 hours", "5h", 12, 20, "4 h"), LimitWindow("Week", "wk", 100, 98, "3 h"))),
+    Account(GEMINI, "Google", listOf(LimitWindow("Week", "wk", 51, 29, "5 d"))),
+)
+
+private fun tickets(): List<TicketSummary> {
+    val verbs = listOf("Tighten", "Document", "Test", "Rework", "Speed up", "Fix")
+    val things = listOf("the session picker", "account rotation", "the cost report", "ticket filters", "the review packet", "forge sync", "the inbox")
+    val statuses = listOf("in progress", "open", "review", "open", "blocked", "done")
+    return (0 until 30).map { i ->
+        TicketSummary("T-${441 + i}", "${verbs[i % 6]} ${things[i % 7]}", statuses[i % 6], CROWD.getOrNull(i)?.lowercase(), if (i % 2 == 1) "Web" else "Server", "Sample ticket")
+    } + listOf(
+        TicketSummary("T-412", "Run the merge train for this week", "in progress", "morgan", "Server", "Three PRs queued, one waiting on CI"),
+        TicketSummary("T-425", "Event stream for live state", "blocked", "riley", "Server", "Waiting on a decision about replay depth"),
+        TicketSummary("T-428", "Redesign the web client", "in progress", "steve", "Web", "Scaffold of the workspace frame"),
+        TicketSummary("T-431", "Sign in from a separately hosted client", "review", "ada", "Server", "Round 2 with the reviewer"),
+        TicketSummary("T-433", "Narrow layout for phones", "open", "jules", "Web", "Could not start: no account available"),
+        TicketSummary("T-437", "Cost view by project", "open", null, "Web", "Not started"),
+    )
+}
+
+private val CHATS = listOf(
+    Chat("C-88", "Release planning", listOf("manu", "morgan", "riley", "steve"), "Morgan: Friday still looks right if the stream lands.", 3),
+    Chat("C-91", "Client redesign", listOf("manu", "steve", "sasha"), "Sasha: The rail feels right at this width."),
+    Chat("C-93", "Flaky browser test", listOf("ada", "quinn", "steve"), "Quinn: Passes alone, fails under load."),
+)
+
+private val ARTICLES = listOf(
+    ArticleSummary("deploy-process", "How we deploy", listOf("process", "server"), "2 days ago"),
+    ArticleSummary("review-criteria", "What a review checks", listOf("process"), "last week"),
+    ArticleSummary("client-architecture", "Web client: core and interface", listOf("web", "architecture"), "today"),
+    ArticleSummary("forge-setup", "Connecting a GitHub repository", listOf("integrations"), "3 weeks ago"),
+)
+
+/** What waits on the person, most costly to leave first. */
+private val ATTENTION = listOf(
+    AttentionItem(AttentionKind.Decision, Address.decision("D-14"), "riley", "How far back should the event stream replay?", "Blocked for 2 h · T-425"),
+    AttentionItem(AttentionKind.Help, Address.chatWith("ada"), "ada", "Needs a test account on the staging Serve", "Asked 40 min ago · T-431"),
+    AttentionItem(AttentionKind.Chat, Address.chat("C-88"), "morgan", "Release planning", "3 new messages"),
+    AttentionItem(AttentionKind.Chat, Address.chatWith("riley"), "riley", "Riley", "2 new messages"),
+    AttentionItem(AttentionKind.Failure, Address.chatWith("jules"), "jules", "Jules could not start", "No account available · T-433"),
+    AttentionItem(AttentionKind.Notice, Address.ticket("T-431"), "quinn", "T-431 passed review round 1", "1 h ago"),
+)
+
+private val DECISIONS = listOf(
+    Decision("D-14", "riley", "T-425", "How far back should the event stream replay after a reconnect?",
+        listOf("Last 100 events", "Everything since the last seen event", "Nothing; the client reads state again"), "2 h",
+        "A client that reconnects has missed some events. Replaying everything is exact but unbounded; replaying nothing is simple but costs a full read of state. See T-425 and kb:client-architecture."),
+)
+
+private val CONVERSATIONS: Map<String, List<Message>> = mapOf(
+    "chat/@riley" to listOf(
+        Message(1, "manu", "09:12", "How is the event stream going?"),
+        Message(2, "riley", "09:14", "The stream itself works on T-425. What is open is how far back it replays after a reconnect."),
+        Message(3, "riley", "09:15", "I filed D-14 for that. I am blocked until it is answered; @morgan knows."),
+        Message(4, "riley", "11:02", "Still waiting on D-14. Everything else for #186 is ready."),
+    ),
+    "chat/@ada" to listOf(
+        Message(5, "ada", "10:31", "Round 2 on T-431 wants CI evidence for the revised head."),
+        Message(6, "ada", "10:34", "The browser test needs a test account on the staging Serve. Could you make one, or tell me who can?"),
+    ),
+    "chat/@jules" to listOf(Message(7, "jules", "08:50", "I could not start on T-433: no account was available for Haiku 4.5.")),
+    "chat/@steve" to listOf(
+        Message(8, "steve", "yesterday", "The core is merged in #7. I am building the frame on top of it in #9."),
+        Message(9, "manu", "yesterday", "Good. Keep the visual part replaceable."),
+        Message(10, "steve", "09:40", "It is: nothing under the interface folder is imported by the core. See kb:client-architecture."),
+    ),
+    "chat/C-88" to listOf(
+        Message(11, "morgan", "09:00", "Release planning for Friday. Three PRs are queued."),
+        Message(12, "riley", "09:05", "T-425 has to land first, and it waits on D-14."),
+        Message(13, "steve", "09:20", "The web side is independent of that."),
+        Message(14, "morgan", "09:31", "Friday still looks right if the stream lands."),
+    ),
+    "chat/C-91" to listOf(Message(15, "steve", "yesterday", "The rail is 44 wide now."), Message(16, "sasha", "yesterday", "The rail feels right at this width.")),
+    "chat/C-93" to listOf(Message(17, "ada", "2 days ago", "The sign-in test fails one run in ten."), Message(18, "quinn", "2 days ago", "Passes alone, fails under load.")),
+)
+
+/** A detail made the same way for every ticket; the few the sample talks about say more. */
+private fun detailOf(t: TicketSummary): TicketDetail {
+    val known = t.now != "Sample ticket"
+    return TicketDetail(
+        summary = t,
+        priority = if (t.id in setOf("T-431", "T-428", "T-425")) "high" else "normal",
+        owner = "morgan",
+        tags = listOf(t.project.lowercase()),
+        brief = listOf("## Problem", if (known) "${t.title}: this is what the sample company is working on." else "A sample ticket with a plain brief.",
+            "## Desired outcome", "The work is done, reviewed and landed, and the result is written here.",
+            "## Constraints", "Other work in flight is left alone.").joinToString("\n\n"),
+        items = listOf(
+            TicketItem(ItemKind.Scope, "The change itself", if (t.status == "open") ItemState.Open else ItemState.Done, "Written and pushed.".takeIf { t.status != "open" }),
+            TicketItem(ItemKind.Scope, "Tests for the change", if (t.status in setOf("review", "done")) ItemState.Done else ItemState.Open),
+            TicketItem(ItemKind.Risk, "Touches code another ticket is changing"),
+            TicketItem(ItemKind.Check, "Full suite passes on the final head", if (t.status == "done") ItemState.Done else ItemState.Open),
+            TicketItem(ItemKind.Check, "CI passes on the pull request", if (t.status == "done") ItemState.Done else ItemState.Open),
+        ),
+        prs = when (t.id) { "T-431" -> listOf("186"); "T-428" -> listOf("7", "9"); else -> emptyList() },
+        dependsOn = when (t.id) { "T-431" -> listOf("T-425"); "T-433" -> listOf("T-428"); else -> emptyList() },
+        waiting = when (t.id) {
+            "T-425" -> Address.decision("D-14") to "Riley is waiting on your decision about replay depth."
+            "T-431" -> Address.chatWith("ada") to "Ada asked for a test account on the staging Serve 40 min ago."
+            else -> null
+        },
+        result = "Landed.".takeIf { t.status == "done" },
+        log = listOfNotNull(
+            LogEntry("40 min ago", t.assignee ?: "morgan", t.now),
+            LogEntry("2 days ago", "quinn", "Review round 1: changes requested.").takeIf { t.status == "review" },
+            LogEntry("6 days ago", "morgan", "Created" + (t.assignee?.let { " and assigned to @$it." } ?: ".")),
+        ),
+    )
+}

@@ -1,0 +1,78 @@
+package io.github.turkeyman.headcount.core
+
+import io.github.turkeyman.headcount.core.model.Address
+import io.github.turkeyman.headcount.core.model.AgentContext
+import io.github.turkeyman.headcount.core.model.Article
+import io.github.turkeyman.headcount.core.model.LogEntry
+import io.github.turkeyman.headcount.core.model.Memory
+import io.github.turkeyman.headcount.core.model.MemoryText
+import io.github.turkeyman.headcount.core.model.Message
+import io.github.turkeyman.headcount.core.model.Person
+import io.github.turkeyman.headcount.core.model.Running
+import io.github.turkeyman.headcount.core.model.SessionRecord
+import io.github.turkeyman.headcount.core.model.Snapshot
+import io.github.turkeyman.headcount.core.model.TicketDetail
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * One signed-in person working in one company. An interface is given one of these and asks it for everything;
+ * it never knows whether the answers come from a Serve or from the sample company.
+ *
+ * Reads are flows that stay current while collected. Changes suspend until the company has taken them, and throw
+ * when it refuses. A change whose outcome was never learned must not be sent again by the caller.
+ */
+interface Company {
+    val name: String
+    val me: Person
+
+    /** True for a company that is made up and saves nothing; an interface says so on screen. */
+    val isSample: Boolean
+
+    val snapshot: StateFlow<Snapshot>
+
+    /** The messages of a conversation, oldest first. */
+    fun messages(address: Address): Flow<List<Message>>
+
+    /** An agent's latest session as it ran, oldest first; null where it has never run. */
+    fun session(handle: String): Flow<SessionRecord?>
+
+    /** What an agent has done lately, newest first: tickets moved, progress noted, where and why it stopped. */
+    fun activity(handle: String): Flow<List<LogEntry>>
+
+    /** How an agent is prompted and what it can remember. */
+    fun context(handle: String): Flow<AgentContext>
+
+    /** The whole of one memory from an agent's context. */
+    suspend fun memory(memory: Memory): MemoryText
+
+    /** Types [text] straight into an agent's live session; refused when it has none. */
+    suspend fun tell(handle: String, text: String)
+
+    /** The bytes of an image attached to a message, by its id such as "A-12"; null when it cannot be had. */
+    suspend fun image(id: String): ByteArray?
+
+    /** What an agent runs on and what it could be moved to. */
+    suspend fun running(handle: String): Running
+
+    /**
+     * Carries out a choice made from [from]: a live session takes it from its next turn, by a direct swap or, with
+     * [handover], through a fresh session started from the agent's brief; without a session it is saved for the next.
+     * A null [effort] leaves the effort to the model.
+     */
+    suspend fun runOn(handle: String, from: Running, account: String, model: String, effort: String?, handover: Boolean)
+
+    /** Withdraws what [Running.queued] says is waiting to happen to the agent's session. */
+    suspend fun cancelQueued(handle: String)
+
+    suspend fun ticket(id: String): TicketDetail?
+    suspend fun article(slug: String): Article?
+
+    suspend fun post(address: Address, text: String)
+
+    /** Answers a decision with one of its choices and an optional note. */
+    suspend fun answer(decision: String, choice: Int, note: String)
+
+    /** Records that the reader has seen what is new at [address]. Opening a view does not do this by itself. */
+    suspend fun markRead(address: Address)
+}

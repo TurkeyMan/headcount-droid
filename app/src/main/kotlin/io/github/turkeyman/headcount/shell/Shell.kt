@@ -1,0 +1,317 @@
+// The frame of the app: the navigator with its bars, the dock of open views, and whichever view is showing.
+//
+//   navigator showing                 a view showing
+//   ┌──────────────────────┐          ┌──────────────────────┐
+//   │ mark  MODE     search│          │ ‹  title      ▣2  ×  │   back, the open views, close
+//   │ 6 waiting · first…   │          │                      │
+//   │                      │          │   the view           │
+//   │   the list           │          │                      │
+//   │                      │          │                      │
+//   │ limits (Team only)   │          │   composer           │
+//   │ OPEN  tab  tab  tab  │  dock    └──────────────────────┘
+//   │ ▲    ☺    ▭    ☑   ▤ │  modes
+//   └──────────────────────┘
+//
+// What waits on the person is in sight from every list, and what is open is one tap away from everywhere.
+package io.github.turkeyman.headcount.shell
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.model.Address
+import io.github.turkeyman.headcount.core.model.Snapshot
+import io.github.turkeyman.headcount.Mode
+import io.github.turkeyman.headcount.Workspace
+import io.github.turkeyman.headcount.theme.Dim
+import io.github.turkeyman.headcount.theme.Hc
+import io.github.turkeyman.headcount.ui.Button
+import io.github.turkeyman.headcount.ui.Choice
+import io.github.turkeyman.headcount.ui.Count
+import io.github.turkeyman.headcount.ui.Field
+import io.github.turkeyman.headcount.ui.Icon
+import io.github.turkeyman.headcount.ui.IconButton
+import io.github.turkeyman.headcount.ui.Line
+import io.github.turkeyman.headcount.ui.Mark
+import io.github.turkeyman.headcount.ui.Meter
+import io.github.turkeyman.headcount.ui.SectionTitle
+import io.github.turkeyman.headcount.ui.Segments
+import io.github.turkeyman.headcount.ui.Shape
+import io.github.turkeyman.headcount.ui.Sheet
+import io.github.turkeyman.headcount.ui.T
+import io.github.turkeyman.headcount.ui.tap
+import io.github.turkeyman.headcount.views.ViewScreen
+
+/** The icon that stands for a kind of thing in a tab or a row. */
+fun kindIcon(kind: Address.Kind?): String = when (kind) {
+    Address.Kind.Chat -> "chats"; Address.Kind.Ticket -> "tickets"; Address.Kind.Pull -> "pull"
+    Address.Kind.Article -> "knowledge"; Address.Kind.Decision -> "decision"; null -> "more"
+}
+
+private enum class Over { None, Search, Limits, Views, Settings }
+
+/**
+ * The app once a company is open. [theme] and [onTheme] are the colour scheme choice ("system", "slate", "midnight");
+ * [onLeave] signs out, or leaves the sample company.
+ */
+@Composable
+fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (String) -> Unit, onLeave: () -> Unit) {
+    val now by company.snapshot.collectAsStateWithLifecycle()
+    var over by rememberSaveable { mutableStateOf(Over.None) }
+    val showing = workspace.showing
+
+    // Back puts away what is on top first, then retraces through the views, and only then leaves the app.
+    BackHandler(enabled = showing != null || workspace.mode != Mode.Attention) {
+        if (!workspace.back()) workspace.mode = Mode.Attention
+    }
+
+    Box(Modifier.fillMaxSize().background(Hc.colors.panel)) {
+        if (showing == null) Navigator(company, now, workspace, onSearch = { over = Over.Search }, onLimits = { over = Over.Limits }, onSettings = { over = Over.Settings })
+        else ViewScreen(company, now, showing, workspace, onViews = { over = Over.Views })
+
+        when (over) {
+            Over.None -> {}
+            Over.Search -> Search(now, company.me.handle, onDismiss = { over = Over.None }) { over = Over.None; workspace.show(it) }
+            Over.Limits -> Sheet("Usage limits", { over = Over.None }) { LimitsDetail(now) }
+            Over.Views -> Sheet("Open", { over = Over.None }) { OpenViews(now, workspace) { over = Over.None } }
+            Over.Settings -> Sheet("Settings", { over = Over.None }) { Settings(company, theme, onTheme) { over = Over.None; onLeave() } }
+        }
+    }
+}
+
+@Composable
+private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, onSearch: () -> Unit, onLimits: () -> Unit, onSettings: () -> Unit) {
+    val c = Hc.colors
+    val mode = workspace.mode
+    Column(Modifier.fillMaxSize()) {
+        // The top bar: whose company, which list, and the way to anything by name.
+        Row(Modifier.fillMaxWidth().background(c.panel).windowInsetsPadding(WindowInsets.statusBars).height(Dim.bar).padding(start = Dim.pad), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.tap(label = "Settings", onTap = onSettings)) { Mark(company.name.take(1)) }
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                T(mode.title.uppercase(), Modifier.semantics { heading() }, Hc.type.title)
+                T(company.name + if (company.isSample) " · sample, nothing is saved" else "", style = Hc.type.tiny, color = c.ink3)
+            }
+            IconButton("search", "Search or jump to", onTap = onSearch)
+            IconButton("settings", "Settings", onTap = onSettings)
+        }
+        Line(strong = true)
+
+        // What waits on the person is in sight from every list.
+        val first = now.attention.firstOrNull()
+        if (mode != Mode.Attention && first != null) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).background(c.waitingSoft).tap { workspace.mode = Mode.Attention }.padding(horizontal = Dim.pad), verticalAlignment = Alignment.CenterVertically) {
+                Icon("attention", c.waiting, size = 18.dp)
+                T("${now.attention.size} waiting", Modifier.padding(start = 8.dp), Hc.type.small.copy(fontWeight = FontWeight.Bold))
+                T(" · " + first.title, Modifier.weight(1f), Hc.type.small, c.ink2)
+            }
+            Line()
+        }
+
+        Box(Modifier.weight(1f)) { ModeList(mode, now, company.me.handle, workspace) }
+
+        // How much of each account is used matters when deciding who to put to work, so it stands under the team.
+        if (mode == Mode.Team && now.accounts.isNotEmpty()) LimitsStrip(now, onLimits)
+        if (workspace.open.isNotEmpty()) Dock(now, workspace)
+        ModeBar(mode, now.attention.size) { workspace.mode = it }
+    }
+}
+
+/** The modes, on the dark bar that is the fixed landmark of the screen. */
+@Composable
+private fun ModeBar(mode: Mode, waiting: Int, onMode: (Mode) -> Unit) {
+    val c = Hc.colors
+    Row(Modifier.fillMaxWidth().background(c.barGround).windowInsetsPadding(WindowInsets.navigationBars).height(Dim.bar)) {
+        for (one in Mode.entries) {
+            val on = one == mode
+            Column(Modifier.weight(1f).height(Dim.bar).tap { onMode(one) }.semantics { selected = on }, horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.fillMaxWidth().height(3.dp).background(if (on) c.accent else c.barGround))
+                Spacer(Modifier.height(7.dp))
+                Box {
+                    Icon(one.icon, if (on) c.barInkStrong else c.barInk, size = 22.dp)
+                    if (one == Mode.Attention && waiting > 0) Box(Modifier.align(Alignment.TopEnd).offset(12.dp, (-5).dp).widthIn(min = 16.dp).height(16.dp).background(c.accent, Shape).padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.Center) { T(waiting.toString(), style = Hc.type.tiny.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold), color = c.accentInk) }
+                }
+                T(one.title, Modifier.padding(top = 3.dp), Hc.type.tiny.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.Normal), if (on) c.barInkStrong else c.barInk)
+            }
+        }
+    }
+}
+
+/**
+ * The dock: the views that are open, as tabs. This is the web client's row of columns, turned to fit a phone:
+ * a tap returns to a view exactly as it was left, and a mark shows where something new has arrived.
+ */
+@Composable
+private fun Dock(now: Snapshot, workspace: Workspace) {
+    val c = Hc.colors
+    Line(strong = true)
+    Row(Modifier.fillMaxWidth().background(c.ground).height(Dim.touch), verticalAlignment = Alignment.CenterVertically) {
+        T("OPEN", Modifier.padding(start = Dim.pad, end = 8.dp), Hc.type.heading, c.ink2)
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(end = Dim.pad), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (address in workspace.open) {
+                val described = now.describe(address)
+                Row(Modifier.height(36.dp).widthIn(max = 150.dp).background(c.raised, Shape).border(Dim.line, c.lineStrong, Shape).tap(label = "Show ${described.title}") { workspace.show(address) }
+                    .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(kindIcon(described.kind), c.ink2, size = 16.dp)
+                    T(described.short, Modifier.padding(start = 6.dp).weight(1f, fill = false), Hc.type.small.copy(fontWeight = FontWeight.SemiBold))
+                    if (described.unread > 0) Box(Modifier.padding(start = 6.dp).size(8.dp).background(c.accent).semantics { contentDescription = "${described.unread} new" })
+                }
+            }
+        }
+    }
+}
+
+/** Every account in one line: its fullest limit, which is the one that stops work first. A tap shows them all. */
+@Composable
+private fun LimitsStrip(now: Snapshot, onLimits: () -> Unit) {
+    val c = Hc.colors
+    Line()
+    Row(Modifier.fillMaxWidth().background(c.surface).heightIn(min = Dim.touch).tap(label = "Usage limits", onTap = onLimits).padding(horizontal = Dim.pad, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        for (account in now.accounts) {
+            val fullest = account.fullest ?: continue
+            Column(Modifier.weight(1f)) {
+                T(account.name, style = Hc.type.tiny.copy(fontWeight = FontWeight.Bold))
+                Meter(fullest, label = null)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LimitsDetail(now: Snapshot) {
+    val c = Hc.colors
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        T("The bar is what is used. The mark is how far through the period it is: use ahead of the mark is burning faster than the period allows. A limit with no mark does not run with time, or its period has not begun.", style = Hc.type.small, color = c.ink2, lines = 4)
+        for (account in now.accounts) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row { T(account.name, Modifier.weight(1f), Hc.type.strong); T(account.maker, style = Hc.type.small, color = c.ink3) }
+                for (window in account.windows) {
+                    Meter(window, labelWidth = 72.dp)
+                    T(window.label + (if (window.resets.isEmpty()) "" else " · resets in ${window.resets}"), Modifier.padding(start = 72.dp), Hc.type.tiny, c.ink3)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OpenViews(now: Snapshot, workspace: Workspace, onDone: () -> Unit) {
+    val c = Hc.colors
+    LazyColumn {
+        items(workspace.open, key = { it.key }) { address ->
+            val described = now.describe(address)
+            Row(Modifier.fillMaxWidth().heightIn(min = Dim.row).background(if (address == workspace.showing) c.accentSoft else c.surface).tap { workspace.show(address); onDone() }.padding(start = Dim.pad),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(kindIcon(described.kind), c.ink2)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    T(described.title, style = Hc.type.strong)
+                    described.subtitle?.let { T(it, style = Hc.type.small, color = c.ink2) }
+                }
+                Count(described.unread)
+                if (workspace.drafts[address.key].isNullOrBlank().not()) T("draft", Modifier.padding(start = 8.dp), Hc.type.tiny, c.ink3)
+                IconButton("close", "Close ${described.title}", c.ink2) { workspace.close(address); if (workspace.open.isEmpty()) onDone() }
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth().padding(Dim.pad), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button("Navigator", Modifier.weight(1f)) { workspace.home(); onDone() }
+                Button("Close all", Modifier.weight(1f)) { workspace.closeAll(); onDone() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Settings(company: Company, theme: String, onTheme: (String) -> Unit, onLeave: () -> Unit) {
+    val c = Hc.colors
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        SectionTitle("Company")
+        Column(Modifier.padding(horizontal = Dim.pad)) {
+            T(company.name, style = Hc.type.strong)
+            T(if (company.isSample) "A made-up company. Nothing here is real or saved." else "Signed in as @${company.me.handle}", style = Hc.type.small, color = c.ink2, lines = 2)
+        }
+        SectionTitle("Appearance")
+        Segments(listOf(Choice("system", "As the phone"), Choice("slate", "Slate"), Choice("midnight", "Midnight")), theme, onChoose = onTheme)
+        Box(Modifier.padding(Dim.pad)) { Button(if (company.isSample) "Leave the sample company" else "Sign out", Modifier.fillMaxWidth(), onTap = onLeave) }
+    }
+}
+
+/** Search across everything that has a name. It covers the screen: it is never needed beside a conversation. */
+@Composable
+private fun Search(now: Snapshot, me: String, onDismiss: () -> Unit, onOpen: (Address) -> Unit) {
+    val c = Hc.colors
+    var query by rememberSaveable { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    BackHandler(onBack = onDismiss)
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Column(Modifier.fillMaxSize().background(c.panel).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime))) {
+        Row(Modifier.fillMaxWidth().padding(end = Dim.pad, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton("back", "Back", onTap = onDismiss)
+            Field(query, { query = it }, "", Modifier.weight(1f).focusRequester(focus), hint = "Search people, chats, tickets, articles", keyboard = KeyboardOptions(imeAction = ImeAction.Search))
+        }
+        Line(strong = true)
+        val groups = now.search(query, me)
+        LazyColumn(Modifier.weight(1f)) {
+            if (query.isNotBlank() && groups.isEmpty()) item { T("Nothing found.", Modifier.padding(Dim.pad), color = c.ink3) }
+            for (group in groups) {
+                item(key = group.title) { SectionTitle(group.title, group.hits.size) }
+                items(group.hits, key = { it.address.key }) { hit ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = Dim.row).tap { onOpen(hit.address) }.padding(horizontal = Dim.pad), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(kindIcon(hit.address.kind), c.ink2)
+                        T(hit.title, Modifier.weight(1f).padding(horizontal = 12.dp), Hc.type.strong)
+                        T(hit.hint, Modifier.widthIn(max = 120.dp), Hc.type.small.copy(fontFamily = FontFamily.Monospace), c.ink3)
+                    }
+                }
+            }
+        }
+    }
+}
