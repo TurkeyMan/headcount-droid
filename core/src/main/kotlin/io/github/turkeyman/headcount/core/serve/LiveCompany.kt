@@ -1,0 +1,590 @@
+package io.github.turkeyman.headcount.core.serve
+
+import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.model.Account
+import io.github.turkeyman.headcount.core.model.AccountOptions
+import io.github.turkeyman.headcount.core.model.Address
+import io.github.turkeyman.headcount.core.model.AgentContext
+import io.github.turkeyman.headcount.core.model.AgentState
+import io.github.turkeyman.headcount.core.model.Article
+import io.github.turkeyman.headcount.core.model.ArticleSummary
+import io.github.turkeyman.headcount.core.model.AttentionItem
+import io.github.turkeyman.headcount.core.model.AttentionKind
+import io.github.turkeyman.headcount.core.model.Change
+import io.github.turkeyman.headcount.core.model.Chat
+import io.github.turkeyman.headcount.core.model.Decision
+import io.github.turkeyman.headcount.core.model.ItemKind
+import io.github.turkeyman.headcount.core.model.ItemState
+import io.github.turkeyman.headcount.core.model.LimitWindow
+import io.github.turkeyman.headcount.core.model.LogEntry
+import io.github.turkeyman.headcount.core.model.Memory
+import io.github.turkeyman.headcount.core.model.MemoryText
+import io.github.turkeyman.headcount.core.model.Message
+import io.github.turkeyman.headcount.core.model.ModelOption
+import io.github.turkeyman.headcount.core.model.ModelInfo
+import io.github.turkeyman.headcount.core.model.Running
+import io.github.turkeyman.headcount.core.model.Person
+import io.github.turkeyman.headcount.core.model.Arriving
+import io.github.turkeyman.headcount.core.model.RecordEntry
+import io.github.turkeyman.headcount.core.model.ReviewRound
+import io.github.turkeyman.headcount.core.model.TicketLink
+import io.github.turkeyman.headcount.core.model.Picture
+import io.github.turkeyman.headcount.core.model.Talk
+import io.github.turkeyman.headcount.core.model.SessionRef
+import io.github.turkeyman.headcount.core.model.ToldItem
+import io.github.turkeyman.headcount.core.model.noticeOf
+import io.github.turkeyman.headcount.core.model.SessionRecord
+import io.github.turkeyman.headcount.core.model.gathered
+import io.github.turkeyman.headcount.core.model.promptParts
+import io.github.turkeyman.headcount.core.model.modelStrength
+import io.github.turkeyman.headcount.core.model.PersonKind
+import io.github.turkeyman.headcount.core.model.Pull
+import io.github.turkeyman.headcount.core.model.Snapshot
+import io.github.turkeyman.headcount.core.model.TicketDetail
+import io.github.turkeyman.headcount.core.model.TicketItem
+import io.github.turkeyman.headcount.core.model.TicketSummary
+import io.github.turkeyman.headcount.core.model.Warmth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import java.time.Duration
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/** A few lines of text kept on the device for one person in one company, between runs of the app. */
+interface Notebook {
+    fun read(): String?
+    fun write(text: String)
+}
+
+/**
+ * A company on a Serve, read for the signed-in person.
+ *
+ * The picture is asked for again every few seconds while something is drawing it, and not at all otherwise.
+ * When a round fails the last picture stays and [trouble] says why it is no longer current.
+ *
+ * Serve records a conversation as read when its messages are fetched, so opening a chat here marks it read, as it
+ * does in the web client. Serve lists no unread count per conversation, so it is counted here: how many posts a chat
+ * has now, less how many it had when it was last being read. Where the app gives it a notebook, what was read is
+ * kept between runs; a chat met for the first time counts as read.
+ *
+ * What is kept between rounds is in `kept`, which the first read fills before anything draws.
+ */
+class LiveCompany private constructor(
+    private val client: ServeClient,
+    private val id: String?,
+    override val name: String,
+    override val me: Person,
+    first: Snapshot,
+    private val kept: Kept,
+    scope: CoroutineScope,
+    private val now: () -> Instant,
+    private val zone: ZoneId,
+) : Company {
+    override val isSample = false
+
+    private val problem = MutableStateFlow<String?>(null)
+    override val trouble: StateFlow<String?> get() = problem
+
+    private val images = object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?) = size > 24 }
+
+    override val snapshot: StateFlow<Snapshot> = flow {
+        while (true) {
+            delay(REFRESH_MS)
+            try { emit(load()); problem.value = null }
+            catch (e: CancellationException) { throw e }
+            catch (e: SignInRequired) { problem.value = "Signed out. Sign in again." }
+            catch (e: Exception) { problem.value = "Not current: " + (e.message ?: "Serve did not answer") }
+        }
+    }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), first)
+
+    private suspend fun load(): Snapshot {
+        val state = client.read(id, "state").obj()
+        val accounts = state.list("accounts").map(::account)
+        val decisions = state.list("decisions").filter { it.text("status") == "open" }
+        kept.cards = decisions.associate { it.text("id") to it.text("card") }
+        // Articles change seldom, so they are asked for on the first round and every twelfth after.
+        if (kept.round++ % 12 == 0) kept.articles = client.query(id, "search", buildJsonObject { put("in", buildJsonArray { add(JsonPrimitive("kb")) }); put("limit", 200) }).obj()
+            .list("articles").map { ArticleSummary(it.text("ref").removePrefix("kb:"), it.text("title"), it.strings("tags"), it.text("updated_at")) }
+        val chats = client.read(id, "conversation-page?mode=mine&limit=100").obj().list("rows").map {
+            val posts = it.int("messages")
+            // A chat first met, one being read, or one that has lost posts is read up to where it stands.
+            val seen = kept.seen[it.text("id")]
+            if (seen == null || seen > posts || it.text("id") in kept.reading) kept.seen[it.text("id")] = posts
+            if (it.text("id") in kept.reading) kept.readAt[it.text("id")] = now().toEpochMilli()
+            Chat(it.text("id"), it.text("title"), it.strings("members").map { m -> m.removePrefix("@") },
+                listOf(count(posts, "message"), ago(it.text("updated_at"))).joinToString(" · "), unread = posts - (kept.seen[it.text("id")] ?: posts), peer = it.flag("cross_company"))
+        }
+        // What is unread from a person is what is unread in the chat the two of them share.
+        val mine = state.text("me")
+        val direct = chats.filter { it.members.size == 2 && mine in it.members && !it.peer }.associate { chat -> chat.members.first { it != mine } to chat.unread }
+        val tickets = (client.read(id, "tickets") as? JsonArray).orEmpty().map { summary(it.obj()) }
+        // What a person has in hand is the ticket their session is on, then the tickets given to them that are under way.
+        // A session that was not started from a ticket is on none, so without the second its holder would seem idle.
+        val people = people(state, accounts).map { p -> p.copy(unread = direct[p.handle] ?: 0, tickets = (p.tickets + tickets.filter { it.assignee == p.handle && it.status in UNDER_WAY }.map { it.id }).distinct()) }
+        val inbox = (client.read(id, "inbox") as? JsonArray).orEmpty().map { it.obj() }.filter { it.int("read") == 0 }
+        kept.keep()
+        return Snapshot(
+            me = mine,
+            people = people,
+            attention = decisions.map(::asked) + notices(inbox),
+            decisions = decisions.map { Decision(it.text("id"), it.text("from").removePrefix("@"), it.textOrNull("ticket"), it.text("question"), it.strings("options"),
+                "for " + span(it.text("asked_at")), listOfNotNull(it.textOrNull("why_yours"), it.textOrNull("context")).joinToString("\n\n")) },
+            chats = chats,
+            tickets = tickets,
+            articles = kept.articles,
+            pulls = state.list("staff").flatMap { s -> s.list("pr_links").map { Pull(it.text("number"), it.textOrNull("label") ?: "#${it.text("number")}", s.textOrNull("ticket"), it.text("state"), s.text("handle")) } }.distinctBy { it.id },
+            accounts = accounts,
+            retired = state.list("staff").filter { it.text("status") == "retired" && it.text("kind") != "human" }
+                .sortedWith(compareByDescending<JsonObject> { it.text("finished_at") }.thenByDescending { it.text("handle") })
+                .map { s -> Person(s.text("handle"), s.textOrNull("display") ?: s.text("name"), s.list("positions").joinToString(", ") { it.text("title") }, PersonKind.Agent, AgentState.Retired, null,
+                    doing = listOfNotNull(if (s.flag("admin_retired")) "Retired by a person" else "Finished", s.textOrNull("finished_at")?.let(::ago)).joinToString(" ")) },
+            models = people.mapNotNull { p -> p.model?.let { ModelInfo(it, sign(it, p.account, accounts), accounts.firstOrNull { a -> a.name == p.account }?.maker ?: "") } }.distinctBy { it.name },
+        )
+    }
+
+    // ----- the team -----
+
+    private fun people(state: JsonObject, accounts: List<Account>): List<Person> {
+        val staff = state.list("staff").filter { it.text("status") != "retired" }
+        val mine = state.text("me")
+        val above = state.list("org").associate { it.text("slug") to it.textOrNull("reports_to") }
+        val holders = staff.flatMap { s -> s.list("positions").map { it.text("slug") to s.text("handle") } }.groupBy({ it.first }, { it.second })
+        val providers = state.list("accounts").associate { it.text("name") to it.text("provider") }
+
+        // Whoever holds the nearest position above that anyone holds. Someone with nobody above is put under the
+        // reader, so that everyone in the company can be found in the reader's team.
+        fun manager(person: JsonObject): String? {
+            val handle = person.text("handle")
+            var slug = person.list("positions").firstOrNull()?.text("slug")?.let { above[it] }
+            repeat(above.size + 1) {
+                val at = slug ?: return@repeat
+                holders[at]?.firstOrNull { it != handle }?.let { return it }
+                slug = above[at]
+            }
+            return mine.takeIf { it != handle }
+        }
+
+        return staff.map { s ->
+            val human = s.text("kind") == "human"
+            val model = (s["model"] as? JsonObject)
+            val runtime = model?.textOrNull("runtime")
+            Person(
+                handle = s.text("handle"),
+                name = s.textOrNull("display") ?: s.text("name"),
+                role = s.list("positions").joinToString(", ") { it.text("title") },
+                kind = if (human) PersonKind.Human else PersonKind.Agent,
+                state = if (human) AgentState.Human else when (s.text("state")) {
+                    "working", "queued" -> AgentState.Working
+                    "needs_input" -> AgentState.NeedsInput
+                    "failed" -> AgentState.Failed
+                    "paused", "pausing", "held" -> AgentState.Paused
+                    "stopped" -> AgentState.Stopped
+                    else -> AgentState.Sleeping
+                },
+                reportsTo = manager(s),
+                account = accounts.firstOrNull { providers[it.name] == runtime }?.name,
+                model = model?.textOrNull("name"),
+                doing = (s["start_error"] as? JsonObject)?.textOrNull("reason") ?: s.textOrNull("now") ?: s.textOrNull("ticket_title"),
+                tickets = listOfNotNull(s.textOrNull("ticket")),
+                prs = s.list("pr_links").map { it.text("number") },
+                warmth = (s["warmth"] as? JsonObject)?.let {
+                    when (it.text("state")) { "warm" -> Warmth.Warm; "cold" -> Warmth.Cold; "none" -> Warmth.None; "unknown" -> Warmth.Unknown; else -> Warmth.Unsure }
+                },
+            )
+        }
+    }
+
+    private fun account(a: JsonObject): Account = Account(a.text("name"), MAKERS[a.text("provider")] ?: a.text("provider"), a.list("windows").map { w ->
+        val left = try { Duration.between(now(), OffsetDateTime.parse(w.text("resets_at")).toInstant()) } catch (_: Exception) { null }
+        val whole = w.long("duration_ms")
+        // Serve gives a length only to a limit that runs with time.
+        val elapsed = if (left == null || whole <= 0) null else (100 - left.toMillis() * 100 / whole).toInt().coerceIn(0, 100)
+        val label = w.text("label")
+        LimitWindow(label, label.replace("-hour", "h").replace("Weekly", "wk").replace("weekly", "wk"), Math.round(w.double("used_pct")).toInt(), elapsed, left?.let(::words) ?: "")
+    })
+
+    /** The sign drawn for a model: its family where the name gives one, otherwise its maker's usual one. */
+    private fun sign(model: String, account: String?, accounts: List<Account>): String =
+        SIGNS.firstOrNull { model.contains(it, ignoreCase = true) } ?: when (accounts.firstOrNull { it.name == account }?.maker) { "OpenAI" -> "sol"; "Google" -> "carbon"; else -> "sonnet" }
+
+    // ----- what waits on the reader -----
+
+    private fun asked(d: JsonObject) = AttentionItem(if (d.text("kind") == "assistance") AttentionKind.Help else AttentionKind.Decision, Address.decision(d.text("id")),
+        d.text("from").removePrefix("@"), d.text("question"), listOfNotNull("Asked ${ago(d.text("asked_at"))}", d.textOrNull("ticket")).joinToString(" · "))
+
+    /**
+     * Unread notices, newest first, one row for each thing they are about. A notice names what it is about in its
+     * text; one that names nothing has nowhere to lead and is left to the web client's inbox.
+     */
+    private fun notices(unread: List<JsonObject>): List<AttentionItem> {
+        class Row(val kind: AttentionKind, val address: Address, val who: String, val title: String, val at: String, var count: Int = 1)
+        val rows = LinkedHashMap<String, Row>()
+        for (n in unread) {
+            val body = n.text("body")
+            val posted = POSTED.find(body)
+            // Serve keeps a notice of a post until all notices are cleared at once, so one for a chat read since is left out here.
+            if (posted != null && (instant(n.text("created_at"))?.toEpochMilli() ?: Long.MAX_VALUE) <= (kept.readAt[posted.groupValues[2]] ?: 0L)) continue
+            val row = if (posted != null) Row(AttentionKind.Chat, Address.chat(posted.groupValues[2]), posted.groupValues[1], posted.groupValues[3].ifEmpty { posted.groupValues[2] }, n.text("created_at"))
+            else {
+                val address = REFERENCE.find(body)?.let { Address.ofRef(it.value) } ?: continue
+                Row(AttentionKind.Notice, address, ACTOR.find(body)?.groupValues?.get(1).orEmpty(), body.lineSequence().first().take(140), n.text("created_at"))
+            }
+            rows[row.address.key + row.kind]?.let { it.count++ } ?: rows.put(row.address.key + row.kind, row)
+        }
+        return rows.values.map { AttentionItem(it.kind, it.address, it.who, it.title, (if (it.kind == AttentionKind.Chat) count(it.count, "new message") else if (it.count > 1) "${it.count} notices" else "Notice") + " · " + ago(it.at)) }
+    }
+
+    // ----- conversations -----
+
+    /** The conversation an address names. A chat with a person is the one the two of them share, if there is one. */
+    private suspend fun conversation(address: Address): String? =
+        address.handle?.let { client.read(id, "staff/$it").obj().textOrNull("dm") } ?: address.id.takeIf { address.handle == null }
+
+    /** Posts as Serve gives them. One from another company names its author company first, "@design:alex". */
+    private fun posts(conversation: JsonObject): List<Message> = conversation.list("messages").map {
+        Message(it.long("id"), it.text("author").removePrefix("@"), clock(it.text("at")), it.text("body"), afar = ':' in it.text("author"))
+    }
+
+    override fun talk(address: Address): Flow<Talk> = flow {
+        var reading: String? = null
+        try {
+            emitAll(watching {
+                val chat = conversation(address.whole) ?: return@watching Talk()
+                val first = reading == null
+                if (first) { reading = chat; kept.reading += chat }
+                kept.readAt[chat] = now().toEpochMilli()
+                // Opening a chat is written down at once; what is read after that is written with the next round.
+                if (first) kept.keep()
+                val read = client.read(id, "conversation/$chat").obj()
+                Talk(posts(read), read.flag("cross_company"), read.textOrNull("delivery"))
+            })
+        } finally { reading?.let { kept.reading -= it } }
+    }
+
+    override suspend fun talkAround(address: Address, post: String): List<Message> {
+        val chat = conversation(address.whole) ?: throw ServeRefused("There is no chat with them yet.", 404)
+        return posts(client.read(id, "conversation/$chat?around_id=$post&before=8&after=8").obj())
+    }
+
+    /** Asks again every few seconds while collected, and gives what was read only when it differs. */
+    private fun <T> watching(every: Long = MESSAGES_MS, read: suspend () -> T): Flow<T> = flow {
+        var given = false
+        var last: T? = null
+        while (true) {
+            try { read().let { if (!given || it != last) { emit(it); last = it; given = true } } }
+            catch (e: CancellationException) { throw e } catch (_: Exception) { /* The next round asks again; what is shown stays. */ }
+            delay(every)
+        }
+    }
+
+    override fun session(handle: String, chosen: String?): Flow<SessionRecord?> = watching {
+        val person = client.read(id, "staff/$handle").obj()
+        val rows = person.list("sessions")
+        val active = (person["active"] as? JsonObject)?.textOrNull("session")
+        val row = rows.firstOrNull { it.text("id") == chosen } ?: rows.firstOrNull { it.text("id") == active } ?: rows.firstOrNull() ?: return@watching null
+        val record = client.read(id, "session/${row.text("id")}/record?tail=300").obj()
+        // A Serve from before notices could be listed has none to give; the session reads the same without them.
+        val notices = try { client.read(id, "session/${row.text("id")}/notices?limit=50") as? JsonObject } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        recordOf(row, rows, record, notices)
+    }
+
+    override suspend fun sessionRead(handle: String, id: String): SessionRecord {
+        val rows = client.read(this.id, "staff/$handle").obj().list("sessions")
+        val row = rows.firstOrNull { it.text("id") == id } ?: throw ServeRefused("That session is no longer listed.", 404)
+        return recordOf(row, rows, client.read(this.id, "session/$id/record?tail=300").obj(), null)
+    }
+
+    private fun recordOf(row: JsonObject, rows: List<JsonObject>, record: JsonObject, notices: JsonObject?): SessionRecord {
+        val status = { one: JsonObject -> one.text("status").let { if (it == "running") "working" else it } }
+        val saved = record.list("entries").map { RecordEntry(it.text("n"), it.text("kind"), it.textOrNull("role"), it.textOrNull("name"), it.text("text")) }
+        // A turn still running is read apart from what is saved, and follows it: its entries are known by their own keys.
+        val live = record["live"] as? JsonObject
+        val running = live?.list("entries").orEmpty().map { RecordEntry("live:" + it.text("key"), it.text("kind"), it.textOrNull("role"), it.textOrNull("name"), it.text("text"), live = true, cut = it.flag("truncated")) }
+        // What the record does not show yet: a notice still waiting for the agent, and one it has taken that is not
+        // written down yet. Some programs never say where a notice landed; one taken long ago is in the record already.
+        val arriving = notices?.list("notices").orEmpty().filter { one ->
+            one.text("state") == "waiting" || (one.value("entry") == null && one.value("live_key") == null && !one.flag("compacted")
+                && (instant(one.text("received_at"))?.let { Duration.between(it, now()).toMillis() < 120_000 } ?: false))
+        }.map { one ->
+            val typed = one.text("kind") == "typed"
+            Arriving(one.text("id"), if (typed) ToldItem.Typed(one.textOrNull("from"), one.text("text")) else noticeOf((if (one.flag("urgent")) "(URGENT) " else "") + one.text("text")), one.text("state") == "waiting")
+        }
+        return SessionRecord(
+            row.text("id"), status(row), row.int("turns"), record.int("total"), saved.size, gathered(saved + running),
+            cost = row.double("cost_usd").takeIf { it > 0 }?.let { "$" + String.format(java.util.Locale.ROOT, "%.2f", it) }, ticket = row.textOrNull("ticket"), model = row.textOrNull("model"),
+            began = row.textOrNull("created_at")?.let(::ago), underWay = live?.int("omitted"), arriving = arriving, arrivingMore = notices?.flag("more") ?: false,
+            others = rows.map { one -> SessionRef(one.text("id"), listOfNotNull(one.text("id"), status(one), one.textOrNull("ticket"), "imported".takeIf { one.flag("imported") }).joinToString(" · ")) },
+        )
+    }
+
+    override fun activity(handle: String): Flow<List<LogEntry>> = watching {
+        client.read(id, "staff/$handle/activity").obj().list("events").map { LogEntry(clock(it.text("at")), "", it.text("summary")) }
+    }
+
+    override fun context(handle: String): Flow<AgentContext> = watching(CONTEXT_MS) {
+        val person = client.read(id, "staff/$handle").obj()
+        val held = person["context"] as? JsonObject
+        fun notes(owner: JsonObject, key: String, scope: String, from: String) = owner.list(key).map { Memory(scope, from, it.text("key"), it.text("summary")) }
+        AgentContext(promptParts(person.text("system_prompt")), held?.let {
+            notes(it, "personal", "Personal", "@$handle") +
+                it.list("positions").flatMap { p -> notes(p, "notes", "Role: " + p.text("title"), p.text("slug")) } +
+                it.list("projects").flatMap { p -> notes(p, "notes", "Project: " + p.text("name"), "P:" + p.text("slug")) }
+        }.orEmpty())
+    }
+
+    override suspend fun memory(memory: Memory): MemoryText {
+        val read = client.read(id, "memory?scope=${escaped(memory.from)}&key=${escaped(memory.key)}").obj()
+        return MemoryText(read.text("value"), ago(read.text("updated_at")), read.text("updated_by").removePrefix("@"))
+    }
+
+    override suspend fun tell(handle: String, text: String) {
+        val session = (client.read(id, "staff/$handle").obj()["active"] as? JsonObject)?.textOrNull("session") ?: throw ServeRefused("There is no live session to type into.", 409)
+        client.run(id, "session_input", buildJsonObject { put("session", session); put("text", text) })
+    }
+
+    override suspend fun image(id: String): ByteArray? = synchronized(images) { images[id] } ?: try {
+        client.file(this.id, "attachment/$id").also { synchronized(images) { images[id] = it } }
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+
+    override suspend fun running(handle: String): Running {
+        val detail = client.read(id, "staff/$handle").obj()
+        val options = client.read(id, "model-options").obj()
+        // What each account's maker says of its models, for the default effort of each; only a manager may read it.
+        val catalogue = try { client.read(id, "accounts").obj().list("accounts") } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        val active = detail["active"] as? JsonObject
+        val resolved = detail["resolved"] as? JsonObject
+        val effortNow = active?.get("effort") as? JsonObject
+        val account = if (active != null) active.textOrNull("account") else resolved?.textOrNull("account")
+        val model = if (active != null) active.textOrNull("model") else resolved?.textOrNull("model")
+        val effort = if (active != null) effortNow?.textOrNull("value") else detail.textOrNull("effort")
+        val usualOf = { on: String, id: String ->
+            catalogue.firstOrNull { it.text("name") == on }?.let { it["usage"] as? JsonObject }?.list("models")?.firstOrNull { it.text("id") == id }?.textOrNull("default_effort")
+                ?: effortNow?.textOrNull("default_effort").takeIf { on == account && id == model }
+        }
+        val known = snapshot.value.accounts.associateBy { it.name }
+        val models = options.list("models")
+        val names = (known.keys + models.flatMap { it.strings("accounts") }).distinct().filter { name -> models.any { name in it.strings("accounts") } }
+        val switching = detail.list("sessions").firstOrNull { it.text("id") == active?.textOrNull("session") }?.get("switching") as? JsonObject
+        val target = { to: JsonObject -> (to.textOrNull("model") ?: "its default model") + (to.textOrNull("account")?.let { " on $it" } ?: "") }
+        return Running(
+            active?.textOrNull("session"), account, model, effort,
+            names.map { name ->
+                val offered = models.filter { name in it.strings("accounts") }
+                AccountOptions(name, known[name]?.maker ?: MAKERS[offered.first().text("provider")] ?: offered.first().text("provider"), known[name]?.fullest?.used,
+                    offered.sortedWith(compareByDescending<JsonObject> { modelStrength(it.text("id")) }.thenByDescending { it.text("id") }).map { m ->
+                        val uses = m.int("uses"); val current = name == account && m.text("id") == model
+                        ModelOption(m.text("id"), m.textOrNull("name") ?: m.text("id"), if (uses > 0) "$uses ${if (uses == 1) "turn" else "turns"} this week" else "", uses == 0 && !current,
+                            (m["effort_by_account"] as? JsonObject)?.strings(name).orEmpty(), usualOf(name, m.text("id")))
+                    })
+            },
+            (switching?.get("pending") as? JsonObject)?.let { "A swap to ${target(it)} is queued for its next turn." }
+                ?: (switching?.get("handover") as? JsonObject)?.let { "A handover to ${target(it)} is waiting for the agent's brief." },
+            (options["agy_same_sign_in"] as? JsonObject)?.strings(account.orEmpty()).orEmpty().toSet(),
+        )
+    }
+
+    override suspend fun runOn(handle: String, from: Running, account: String, model: String, effort: String?, handover: Boolean) {
+        val session = from.session
+        if (session == null) client.run(id, "staff_set", buildJsonObject { put("handle", handle); put("model", model); put("account", account); put("effort", effort) })
+        else if (account == from.account && model == from.model) client.run(id, "session_effort", buildJsonObject {
+            put("session", session); put("effort", effort); putJsonObject("expected") { put("model", from.model); put("account", from.account) }
+        })
+        else client.run(id, if (handover && from.change(account, model, effort).kind == Change.Kind.Choose) "session_handover" else "session_switch",
+            buildJsonObject { put("session", session); put("model", model); put("account", account); if (effort != null) put("effort", effort) })
+    }
+
+    override suspend fun cancelQueued(handle: String) {
+        val session = (client.read(id, "staff/$handle").obj()["active"] as? JsonObject)?.textOrNull("session") ?: return
+        client.run(id, "session_switch", buildJsonObject { put("session", session); put("cancel", true) })
+    }
+
+    override suspend fun post(address: Address, text: String, pictures: List<Picture>) {
+        val conversation = conversation(address.whole)
+        val images = buildJsonArray { for (one in pictures) add(buildJsonObject { put("name", one.name); put("data", one.data) }) }
+        if (conversation != null) client.run(id, "conv_post", buildJsonObject { put("conversation", conversation); put("message", text); if (pictures.isNotEmpty()) put("images", images) })
+        else client.run(id, "conv_open", buildJsonObject {
+            put("members", buildJsonArray { add(JsonPrimitive(address.handle ?: throw ServeRefused("No such conversation.", 404))) }); put("message", text); if (pictures.isNotEmpty()) put("images", images)
+        })
+    }
+
+    override suspend fun retire(handle: String) { client.run(id, "staff_retire", buildJsonObject { put("handle", handle) }) }
+
+    override suspend fun restore(handle: String) { client.run(id, "staff_restore", buildJsonObject { put("handle", handle) }) }
+
+    override suspend fun remove(handle: String): List<String> {
+        val done = client.run(id, "staff_delete", buildJsonObject { put("handle", handle) }) as? JsonObject ?: return emptyList()
+        return done.strings("files_failed") + done.strings("native_unresolved")
+    }
+
+    override suspend fun answer(decision: String, choice: Int, note: String) {
+        client.run(id, "decision_answer", buildJsonObject {
+            put("request", decision); put("choice", ('a' + choice).toString())
+            if (note.isNotBlank()) put("answer", note)
+            put("expected_card", kept.cards[decision] ?: throw ServeRefused("This decision changed. Read it again before answering.", 409))
+        })
+    }
+
+    /** Nothing to do: Serve marked the conversation read when its messages were fetched. */
+    override suspend fun markRead(address: Address) {}
+
+    // ----- tickets and articles -----
+
+    private fun summary(t: JsonObject) = TicketSummary(t.text("ref"), t.text("title"), t.text("status").replace('_', ' '), t.textOrNull("assignee")?.removePrefix("@"),
+        t.textOrNull("project")?.removePrefix("P:") ?: t.strings("tags").firstOrNull().orEmpty(), t.textOrNull("now").orEmpty())
+
+    private fun link(t: JsonObject) = TicketLink(t.text("ref"), t.text("title"), t.text("status").replace('_', ' '))
+
+    /**
+     * What holds a ticket up: what the one it is assigned to waits on, while that ticket is the one they have in hand.
+     * Gives where to go about it and the words for it; null where they wait on nothing, or cannot be read.
+     */
+    private suspend fun waitingOn(ticket: String, assignee: String?): Pair<Address, String>? {
+        if (assignee == null) return null
+        val holder = try { client.read(id, "state").obj().list("staff").firstOrNull { it.text("handle") == assignee && it.text("ticket") == ticket } } catch (_: ServeRefused) { null } ?: return null
+        val wait = holder.list("waiting").firstOrNull() ?: return null
+        val address = Address.ofRef(wait.textOrNull("chat") ?: wait.text("ref")) ?: return null
+        val why = mapOf("decision" to "to decide", "assistance" to "to help with", "review" to "reviewing", "signoff" to "to sign off", "worker" to "working on", "question" to "to reply in")[wait.text("why")].orEmpty()
+        return address to listOf("@$assignee is waiting on", wait.text("who"), why, wait.text("ref") + (wait.textOrNull("title")?.let { ": $it" } ?: "")).filter { it.isNotBlank() }.joinToString(" ")
+    }
+    override suspend fun ticket(id: String): TicketDetail? {
+        val t = try { client.read(this.id, "ticket/$id").obj() } catch (e: ServeRefused) { return null }
+        return TicketDetail(
+            summary = summary(t),
+            priority = t.text("priority"),
+            owner = t.textOrNull("owner")?.removePrefix("@"),
+            tags = t.strings("tags"),
+            brief = t.textOrNull("brief").orEmpty(),
+            items = t.list("items").mapNotNull { item ->
+                val kind = when (item.text("kind")) { "scope" -> ItemKind.Scope; "risk" -> ItemKind.Risk; "consideration" -> ItemKind.Consideration; "check" -> ItemKind.Check; else -> return@mapNotNull null }
+                TicketItem(kind, item.text("text"), when (item.text("state")) { "done" -> ItemState.Done; "struck" -> ItemState.Struck; else -> ItemState.Open }, item.textOrNull("outcome"))
+            },
+            prs = t.list("code_refs").mapNotNull { PULL.find(it.textOrNull("pr_url").orEmpty())?.groupValues?.get(1) },
+            dependsOn = t.list("depends_on").map { it.text("ref") },
+            waiting = waitingOn(t.text("ref"), t.textOrNull("assignee")?.removePrefix("@")),
+            result = t.textOrNull("result"),
+            log = (t["log"] as? JsonObject)?.list("entries").orEmpty().map { LogEntry(clock(it.text("at")), it.text("by").removePrefix("@"), it.text("body")) },
+            parent = (t["parent"] as? JsonObject)?.let(::link),
+            subs = t.list("items").mapNotNull { (it["sub"] as? JsonObject)?.let(::link) },
+            review = (t["review"] as? JsonObject)?.let { review ->
+                val result = review["result"] as? JsonObject
+                ReviewRound(review.int("round"), review.text("reviewer").removePrefix("@"),
+                    when (result?.text("verdict")) { "pass" -> "approved"; "changes_requested" -> "changes"; else -> "pending" },
+                    review.textOrNull("submitted_at")?.let(::ago).orEmpty(), result?.textOrNull("summary") ?: "With the reviewer.",
+                    result?.list("findings").orEmpty().map { "${it.text("priority")} · ${it.text("location")}: ${it.text("change")}" },
+                    review.list("criteria").map { "${it.text("id")}: ${it.text("text")}" })
+            },
+        )
+    }
+
+    override suspend fun article(slug: String): Article? {
+        val a = try { client.query(id, "kb_read", buildJsonObject { put("slug", "kb:$slug") }).obj() } catch (e: ServeRefused) { return null }
+        return Article(ArticleSummary(slug, a.text("title"), a.strings("tags"), ago(a.text("updated_at"))), a.text("body"))
+    }
+
+    // ----- words for times -----
+
+    private fun instant(at: String): Instant? = try { OffsetDateTime.parse(at).toInstant() } catch (_: Exception) { null }
+    private fun span(at: String): String = instant(at)?.let { words(Duration.between(it, now())) } ?: at
+    private fun ago(at: String): String = instant(at)?.let { if (Duration.between(it, now()).toMinutes() < 1) "just now" else words(Duration.between(it, now())) + " ago" } ?: at
+    private fun clock(at: String): String = instant(at)?.atZone(zone)?.let { (if (it.toLocalDate() == now().atZone(zone).toLocalDate()) TIME else DAY_TIME).format(it) } ?: at
+
+    private class Kept(private val notes: Notebook?) {
+        /** The card of each open decision: Serve refuses an answer to a version the reader did not see. */
+        var cards = emptyMap<String, String>()
+        var articles = emptyList<ArticleSummary>()
+        var round = 0
+        /** How many posts each chat had when it was last being read. */
+        val seen = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        /** When each chat was last being read, in the clock's milliseconds: a notice of a post from before then has been seen. */
+        val readAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        /** The chats being read now; one read in two places is here twice. */
+        val reading = java.util.concurrent.CopyOnWriteArrayList<String>()
+        private var written = ""
+
+        init {
+            // What was read is kept between runs where there is somewhere to keep it. What cannot be made sense of is as nothing kept.
+            try {
+                val was = notes?.read()?.let { json.parseToJsonElement(it) as? JsonObject }
+                (was?.get("seen") as? JsonObject)?.forEach { (chat, n) -> (n as? JsonPrimitive)?.content?.toIntOrNull()?.let { seen[chat] = it } }
+                (was?.get("read_at") as? JsonObject)?.forEach { (chat, at) -> (at as? JsonPrimitive)?.content?.toLongOrNull()?.let { readAt[chat] = it } }
+            } catch (_: Exception) {}
+        }
+
+        /** Writes down what was read, if it has changed since it was last written. */
+        fun keep() {
+            if (notes == null) return
+            val now = buildJsonObject {
+                put("seen", buildJsonObject { for ((chat, n) in seen.toSortedMap()) put(chat, n) })
+                put("read_at", buildJsonObject { for ((chat, at) in readAt.toSortedMap()) put(chat, at) })
+            }.toString()
+            if (now != written) { written = now; try { notes.write(now) } catch (_: Exception) {} }
+        }
+    }
+
+    companion object {
+        private const val REFRESH_MS = 5_000L
+        private val UNDER_WAY = setOf("in progress", "review", "blocked")
+        private const val MESSAGES_MS = 3_000L
+        /** A prompt and the memories under it change seldom. */
+        private const val CONTEXT_MS = 15_000L
+        private val TIME = DateTimeFormatter.ofPattern("HH:mm")
+        private val DAY_TIME = DateTimeFormatter.ofPattern("d MMM HH:mm")
+        private val MAKERS = mapOf("claude" to "Anthropic", "codex" to "OpenAI", "gemini" to "Google", "agy" to "Google")
+        private val SIGNS = listOf("fable", "opus", "sonnet", "haiku", "astra", "sol", "terra", "luna", "carbon", "neon", "hydrogen")
+        private val POSTED = Regex("""^@([\w-]+) in (C-\d+)(?::\d+)?(?: "([^"]*)")?""")
+        private val ACTOR = Regex("""^@([\w-]+)""")
+        private val REFERENCE = Regex("""(?<![\w/])(T-\d+|C-\d+|D-\d+|kb:[\w-]+)""")
+        private val PULL = Regex("""/pull/(\d+)""")
+
+        /**
+         * Opens [entry] on the Serve [client] is signed in to; null is a Serve with one unregistered company.
+         * Throws what [ServeClient] throws when the first picture cannot be read. [notes] is where what the reader has
+         * read is kept between runs; without it, every chat starts each run as read.
+         */
+        suspend fun open(client: ServeClient, entry: CompanyEntry?, scope: CoroutineScope, now: () -> Instant = Instant::now, zone: ZoneId = ZoneId.systemDefault(), notes: Notebook? = null): LiveCompany {
+            val handle = client.read(entry?.id, "state").obj().text("me")
+            val blank = Person(handle, handle, "", PersonKind.Human, AgentState.Human, null)
+            val kept = Kept(notes)
+            val first = LiveCompany(client, entry?.id, entry?.name ?: "Headcount", blank, Snapshot(), kept, scope, now, zone).load()
+            return LiveCompany(client, entry?.id, entry?.name ?: "Headcount", first.person(handle) ?: blank, first, kept, scope, now, zone)
+        }
+
+        internal fun words(d: Duration): String {
+            val m = d.toMinutes().coerceAtLeast(0)
+            return when { m < 60 -> "$m min"; m < 48 * 60 -> "${m / 60} h" + (if (m < 600 && m % 60 > 0) " ${m % 60} m" else ""); else -> "${m / 1440} d" }
+        }
+
+        private fun count(n: Int, what: String) = "$n $what" + if (n == 1) "" else "s"
+    }
+}
+
+private fun escaped(text: String): String = java.net.URLEncoder.encode(text, "UTF-8").replace("+", "%20")
+private fun JsonElement.obj(): JsonObject = this as? JsonObject ?: throw ServeUnavailable("Serve sent something this app does not understand.")
+private fun JsonObject.value(key: String): JsonPrimitive? = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }
+private fun JsonObject.textOrNull(key: String): String? = value(key)?.content?.takeIf { it.isNotEmpty() }
+private fun JsonObject.text(key: String): String = value(key)?.content.orEmpty()
+private fun JsonObject.flag(key: String): Boolean = value(key)?.content.let { it == "true" || it == "1" }
+private fun JsonObject.int(key: String): Int = value(key)?.content?.toDoubleOrNull()?.toInt() ?: 0
+private fun JsonObject.long(key: String): Long = value(key)?.content?.toDoubleOrNull()?.toLong() ?: 0
+private fun JsonObject.double(key: String): Double = value(key)?.content?.toDoubleOrNull() ?: 0.0
+private fun JsonObject.list(key: String): List<JsonObject> = (this[key] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+private fun JsonObject.strings(key: String): List<String> = (this[key] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }

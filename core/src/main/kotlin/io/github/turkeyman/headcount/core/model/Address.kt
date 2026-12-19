@@ -17,6 +17,12 @@ value class Address(val key: String) {
     /** The handle of the person a direct chat is with, or null for anything else. */
     val handle: String? get() = if (kind == Kind.Chat && id.startsWith("@")) id.drop(1) else null
 
+    /** The post of a chat a link names, as in "chat/C-88:412"; null for an address that names the whole of a thing. */
+    val post: String? get() = POST.find(id)?.groupValues?.get(1)
+
+    /** The thing itself, without the post a link named in it. */
+    val whole: Address get() = if (post == null) this else Address(key.substringBeforeLast(':'))
+
     override fun toString() = key
 
     companion object {
@@ -31,7 +37,7 @@ value class Address(val key: String) {
         fun ofRef(ref: String): Address? = when {
             Regex("@[\\w-]+").matches(ref) -> Address("chat/$ref")
             Regex("T-\\d+").matches(ref) -> ticket(ref)
-            Regex("C-\\d+").matches(ref) -> chat(ref)
+            Regex("C-\\d+(:\\d+)?").matches(ref) -> chat(ref)
             Regex("D-\\d+").matches(ref) -> decision(ref)
             Regex("kb:[\\w-]+").matches(ref) -> article(ref.drop(3))
             Regex("#\\d+").matches(ref) -> pull(ref.drop(1))
@@ -43,13 +49,18 @@ value class Address(val key: String) {
 /** A stretch of text that is either plain or a reference to something that opens. */
 data class TextPart(val text: String, val address: Address? = null)
 
-private val REFERENCE = Regex("(?<![\\w/])(T-\\d+|C-\\d+|D-\\d+|kb:[\\w-]+|@[a-z][\\w-]*|#\\d+)")
+private val POST = Regex("^C-\\d+:(\\d+)$")
+
+// Someone of another company is written with the company first, "@design:alex". That is one name, and it is no
+// reference, since no one here answers to it; it is matched first so that neither half is taken for a local name.
+private val REFERENCE = Regex("(?<![\\w/@])(@[a-z0-9][\\w-]*:[a-z0-9][\\w-]*|T-\\d+|C-\\d+:\\d+|C-\\d+|D-\\d+|kb:[\\w-]+|@[a-z][\\w-]*|#\\d+)")
 
 /** Splits text at the references in it, so an interface can make each one something to tap. */
 fun splitReferences(text: String): List<TextPart> {
     val parts = mutableListOf<TextPart>()
     var from = 0
     for (match in REFERENCE.findAll(text)) {
+        // What is matched but opens nothing stays in the words around it, whole.
         val address = Address.ofRef(match.value) ?: continue
         if (match.range.first > from) parts += TextPart(text.substring(from, match.range.first))
         parts += TextPart(match.value, address)

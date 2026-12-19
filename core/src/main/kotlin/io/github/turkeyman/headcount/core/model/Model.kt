@@ -4,7 +4,7 @@ package io.github.turkeyman.headcount.core.model
 enum class PersonKind { Human, Agent }
 
 /** What a person is doing, in the broadest terms. A human is always [Human]. */
-enum class AgentState { Working, NeedsInput, Stopped, Sleeping, Failed, Paused, Human }
+enum class AgentState { Working, NeedsInput, Stopped, Sleeping, Failed, Paused, Human, Retired }
 
 /** The colour a state is given: nothing for a state that needs none. */
 enum class Tone { None, Working, Waiting, Failed }
@@ -26,6 +26,7 @@ val AgentState.words: String
         AgentState.Failed -> "Could not start"
         AgentState.Paused -> "Paused"
         AgentState.Human -> "Person"
+        AgentState.Retired -> "Retired"
     }
 
 /**
@@ -144,9 +145,30 @@ data class AttentionItem(val kind: AttentionKind, val address: Address, val who:
 
 data class Decision(val id: String, val from: String, val ticket: String?, val question: String, val choices: List<String>, val blocked: String, val context: String = "")
 
-data class Chat(val id: String, val title: String, val members: List<String>, val last: String, val unread: Int = 0)
+/** A conversation. [peer] marks one with someone of another company, whose member is written company first: "design:alex". */
+data class Chat(val id: String, val title: String, val members: List<String>, val last: String, val unread: Int = 0, val peer: Boolean = false)
 
-data class Message(val id: Long, val from: String, val at: String, val text: String)
+/**
+ * One post. [afar] marks one written in another company: the people, tickets and pictures it names are that
+ * company's, so nothing in it is linked or read from this one.
+ */
+data class Message(val id: Long, val from: String, val at: String, val text: String, val afar: Boolean = false)
+
+/**
+ * A conversation as read: its posts, oldest first. For one with another company, [delivery] says how what was last
+ * sent to them fares: "queued" on its way, "failed" not arrived yet, null once it has or where there is nothing to say.
+ */
+/** A picture to send with a post: its file name and its bytes in base64. Serve takes png, jpeg, gif and webp. */
+data class Picture(val name: String, val data: String) {
+    companion object {
+        /** The most Serve takes with one post, and the most bytes in one of them. */
+        const val MOST = 4
+        const val MOST_BYTES = 5 * 1024 * 1024
+        val KINDS = mapOf("image/png" to "png", "image/jpeg" to "jpg", "image/gif" to "gif", "image/webp" to "webp")
+    }
+}
+
+data class Talk(val messages: List<Message> = emptyList(), val peer: Boolean = false, val delivery: String? = null)
 
 data class TicketSummary(val id: String, val title: String, val status: String, val assignee: String?, val project: String, val now: String)
 
@@ -180,52 +202,6 @@ fun promptParts(prompt: String): List<PromptPart> {
 }
 private val HEADING = Regex("^#{1,2}\\s+(.+)$")
 
-/** One entry of a session's record as kept: words ([kind] "text", said by [role]), a tool call or its result. */
-data class RecordEntry(val n: Int, val kind: String, val role: String?, val name: String?, val text: String)
-
-/** A tool an agent called: what it gave it and what came back. [output] is null until it has. */
-data class Step(val n: Int, val name: String, val input: String, val output: String?)
-
-/** A session's record gathered for reading: what the agent was told and said, with each stretch of steps between as one part. */
-sealed interface SessionPart {
-    val n: Int
-    data class Told(override val n: Int, val text: String) : SessionPart
-    data class Said(override val n: Int, val text: String) : SessionPart
-    data class Steps(override val n: Int, val steps: List<Step>) : SessionPart {
-        /** The tools called, each once with how often, in the order first called: "Read ×3, Bash". */
-        val names: String get() = steps.groupingBy { it.name }.eachCount().entries.joinToString(", ") { (name, times) -> if (times > 1) "$name ×$times" else name }
-    }
-}
-
-/** An agent's session as it ran. [total] counts every entry kept, of which [parts] holds the last. */
-data class SessionRecord(val id: String, val total: Int, val shown: Int, val parts: List<SessionPart>)
-
-/**
- * What a tool was given, for reading. It is kept as JSON; a lone value is shown as itself and several as lines of
- * "name: value", the first being what the call is about, so a command reads as the command with its line breaks.
- */
-private fun readable(input: String): String {
-    val given = try { kotlinx.serialization.json.Json.parseToJsonElement(input) as? kotlinx.serialization.json.JsonObject } catch (_: Exception) { null } ?: return input
-    val words = given.entries.map { (name, value) -> name to ((value as? kotlinx.serialization.json.JsonPrimitive)?.content ?: value.toString()) }
-    return if (words.size == 1) words[0].second else words.joinToString("\n") { (name, value) -> "$name: $value" }
-}
-
-fun gathered(entries: List<RecordEntry>): List<SessionPart> {
-    val out = mutableListOf<SessionPart>()
-    for (entry in entries) {
-        if (entry.kind == "text") { out += if (entry.role == "assistant") SessionPart.Said(entry.n, entry.text) else SessionPart.Told(entry.n, entry.text); continue }
-        val last = out.lastOrNull() as? SessionPart.Steps
-        val steps = last?.steps.orEmpty().toMutableList()
-        val name = entry.name.orEmpty()
-        val call = if (entry.kind == "call") -1 else steps.indexOfLast { it.output == null && it.name == name }
-        if (entry.kind == "call") steps += Step(entry.n, name, readable(entry.text), null)
-        else if (call >= 0) steps[call] = steps[call].copy(output = entry.text)
-        else steps += Step(entry.n, name, "", entry.text)
-        if (last != null) out[out.lastIndex] = last.copy(steps = steps) else out += SessionPart.Steps(entry.n, steps)
-    }
-    return out
-}
-
 data class TicketDetail(
     val summary: TicketSummary,
     val priority: String,
@@ -240,7 +216,18 @@ data class TicketDetail(
     val waiting: Pair<Address, String>?,
     val result: String?,
     val log: List<LogEntry>,
+    /** The ticket this one is part of, and the tickets that are part of it, each with its title and status. */
+    val parent: TicketLink? = null,
+    val subs: List<TicketLink> = emptyList(),
+    /** The review round under way or last finished; null where none has been asked for. */
+    val review: ReviewRound? = null,
 )
+
+/** Another ticket named on a ticket. */
+data class TicketLink(val id: String, val title: String, val status: String)
+
+/** One round of review: [verdict] is "approved", "changes" or "pending". Each finding is one line. */
+data class ReviewRound(val round: Int, val reviewer: String, val verdict: String, val at: String, val note: String, val findings: List<String>, val criteria: List<String>)
 
 data class ArticleSummary(val slug: String, val title: String, val tags: List<String>, val updated: String)
 /** [body] is Markdown. */

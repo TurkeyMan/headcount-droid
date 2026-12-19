@@ -45,8 +45,6 @@ data class Credentials(
     @SerialName("refresh_expires_at") val refreshExpiresAt: String? = null,
 )
 
-@Serializable
-data class AuthStatus(val bootstrapped: Boolean, @SerialName("remember_allowed") val rememberAllowed: Boolean = false)
 
 /** Where a remembered sign-in is kept between runs, one entry per Serve origin. It must be storage only this app can read. */
 interface CredentialStore {
@@ -91,12 +89,14 @@ class ServeSession(
 
     val signedIn: Boolean get() = credentials != null
 
-    /** Whether this Serve has its first user and whether it lets people be remembered. Needs no sign-in. */
-    suspend fun status(): AuthStatus {
-        val reply = anonymous("/api/auth/status", null)
-        if (!reply.ok) throw ServeUnavailable("Could not reach Serve: " + errorText(reply))
-        return try { json.decodeFromString<AuthStatus>(reply.body) } catch (e: Exception) { throw ServeUnavailable("That address did not answer as a Serve.", e) }
-    }
+    /** Whether the sign-in held will outlast the app: a Serve that remembers no one signs in all the same, for this run only. */
+    val isRemembered: Boolean get() = credentials?.refreshToken != null
+
+    /**
+     * Lets go of the credentials without asking Serve, for signing in afresh. A Serve open to the internet stays
+     * silent to a credential it no longer knows, so there may be no refusal to act on.
+     */
+    fun forget() { credentials = null; remembered.clear(origin) }
 
     /** Signs in. Throws [SignInFailed] with Serve's reason. */
     suspend fun signIn(login: String, password: String, remember: Boolean) {
@@ -163,14 +163,19 @@ class ServeSession(
         onSignedOut()
     }
 
-    /** A request that carries no credential of any kind: sign-in, refresh and the public status. */
+    /** A request that carries no credential of any kind: sign-in and refresh. */
     private suspend fun anonymous(path: String, body: String?) = send(path, if (body == null) "GET" else "POST", body, emptyMap(), null)
 
     private suspend fun send(path: String, method: String, body: String?, headers: Map<String, String>, held: Credentials?): ServeReply {
         val request = Request.Builder().url(origin + path).method(method, body?.toRequestBody(JSON_TYPE) ?: if (method == "POST") "".toRequestBody(JSON_TYPE) else null)
         for ((name, value) in headers) request.header(name, value)
         if (held != null) request.header("Authorization", "Bearer " + held.token)
-        return try { http.newCall(request.build()).await() } catch (e: IOException) { throw ServeUnavailable("Could not reach Serve at $origin.", e) }
+        val reply = try { http.newCall(request.build()).await() } catch (e: IOException) { throw ServeUnavailable("Could not reach Serve at $origin.", e) }
+        // A Serve open to the internet is silent to whoever it does not know. Reached without the proxy that closes
+        // the connection for it, that silence is an empty "not found" of no kind, which is no answer either. A real
+        // "not found" from Serve says so in words.
+        if (reply.status == 404 && reply.bytes.isEmpty() && reply.header("content-type") == null) throw ServeUnavailable("Serve at $origin gave no answer.")
+        return reply
     }
 
     private fun errorText(reply: ServeReply): String =

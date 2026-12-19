@@ -1,5 +1,9 @@
 package io.github.turkeyman.headcount.ui
 
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -60,18 +64,21 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun Markdown(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modifier, style: TextStyle = Hc.type.body, color: Color = Hc.colors.ink,
-    image: (suspend (String) -> ByteArray?)? = null, onImage: ((String) -> Unit)? = null) {
+    image: (suspend (String) -> ByteArray?)? = null, onImage: ((String) -> Unit)? = null, linked: Boolean = true) {
     val c = Hc.colors
     val blocks = remember(text) { parseMarkdown(text) }
     val link = TextLinkStyles(SpanStyle(color = c.accent, fontWeight = FontWeight.SemiBold))
     val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = style.fontSize * 0.9f, background = c.pressed)
     val inked = style.copy(color = color)
 
-    fun words(spans: List<Span>): AnnotatedString = buildAnnotatedString {
+    // Words being looked for in the view are marked wherever they stand.
+    val sought = LocalFind.current?.query.orEmpty()
+    val found = SpanStyle(background = c.waiting.copy(alpha = 0.45f))
+    fun words(spans: List<Span>): AnnotatedString = marked(buildAnnotatedString {
         for (span in spans) {
             val look = SpanStyle(fontWeight = if (span.bold) FontWeight.Bold else null, fontStyle = if (span.italic) FontStyle.Italic else null)
             withStyle(if (span.code) look.merge(code) else look) {
-                val address = span.address
+                val address = span.address.takeIf { linked }
                 when {
                     address != null -> withLink(LinkAnnotation.Clickable(address.key, link) { onOpen(address) }) { append(span.text) }
                     span.link != null -> withLink(LinkAnnotation.Url(span.link!!, link)) { append(span.text) }
@@ -79,7 +86,7 @@ fun Markdown(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modif
                 }
             }
         }
-    }
+    }, sought, found)
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         var index = 0
@@ -164,3 +171,29 @@ private fun Thumbnail(block: Block.Image, fetch: (suspend (String) -> ByteArray?
 }
 
 private val THUMBNAIL = 112.dp
+
+/**
+ * Words being looked for in the view in use: what is sought, which of what was found is gone to, and how many there
+ * are. The view counts what it holds and goes to the one chosen; text marks the words wherever it draws them.
+ */
+class Find {
+    var query by mutableStateOf("")
+    /** Steps forward and back through what was found; the view takes it round the count. */
+    var at by mutableStateOf(0)
+    /** How many the view found, or null where the view only marks the words and cannot go from one to the next. */
+    var count by mutableStateOf<Int?>(null)
+}
+
+/** The search of the view being drawn, or null while nothing is sought. */
+val LocalFind = compositionLocalOf<Find?> { null }
+
+/** [text] with every stretch that matches [sought] given [look]. Case is not minded. */
+fun marked(text: AnnotatedString, sought: String, look: SpanStyle): AnnotatedString {
+    if (sought.isBlank()) return text
+    var at = text.text.indexOf(sought, ignoreCase = true)
+    if (at < 0) return text
+    return buildAnnotatedString {
+        append(text)
+        while (at >= 0) { addStyle(look, at, at + sought.length); at = text.text.indexOf(sought, at + sought.length, ignoreCase = true) }
+    }
+}

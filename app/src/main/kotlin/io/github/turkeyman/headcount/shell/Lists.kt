@@ -59,6 +59,8 @@ import io.github.turkeyman.headcount.ui.statusTone
 import io.github.turkeyman.headcount.ui.tap
 
 /** The tickets and pull requests named on a person's row before "+n". */
+/** Those who have retired, listed before "Show all". */
+private const val SHOWN_RETIRED = 30
 private const val SHOWN_IN_HAND = 2
 /** A reporting line is indented this far for each level, and no further than [MAX_DEPTH] levels, so a deep tree keeps room for names. */
 private val INDENT = 14.dp
@@ -137,6 +139,8 @@ private class TeamRow(val person: Person, val depth: Int, val reports: Int)
 fun TeamList(now: Snapshot, me: String, workspace: Workspace) {
     var filter by rememberSaveable { mutableStateOf("all") }
     var folded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var retiredOpen by rememberSaveable { mutableStateOf(false) }
+    var retiredAll by rememberSaveable { mutableStateOf(false) }
     val everyone = now.everyoneUnder(me)
     val keeps = TEAM_FILTERS.first { it.id == filter }.keeps
 
@@ -154,6 +158,25 @@ fun TeamList(now: Snapshot, me: String, workspace: Workspace) {
             items(rows, key = { it.person.handle }) { row ->
                 PersonRow(now, row, workspace, isFolded = row.person.handle in folded) {
                     folded = if (row.person.handle in folded) folded - row.person.handle else folded + row.person.handle
+                }
+            }
+            // Those who have retired are kept out of the way under a heading of their own, shut until asked for. A
+            // company that has run for long has retired hundreds: the latest are shown, the rest on asking.
+            if (filter == "all" && now.retired.isNotEmpty()) {
+                item(key = "retired") {
+                    Line()
+                    Row(Modifier.fillMaxWidth().heightIn(min = Dim.row).tap(label = if (retiredOpen) "Hide those who have retired" else "Show those who have retired") { retiredOpen = !retiredOpen }.padding(horizontal = Dim.pad),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(if (retiredOpen) "down" else "forward", Hc.colors.ink3, size = 18.dp)
+                        T("RETIRED", Modifier.weight(1f), Hc.type.heading, Hc.colors.ink2)
+                        Count(now.retired.size, quiet = true)
+                    }
+                }
+                if (retiredOpen) {
+                    items(if (retiredAll) now.retired else now.retired.take(SHOWN_RETIRED), key = { "retired:" + it.handle }) { p -> PersonRow(now, TeamRow(p, 1, 0), workspace, isFolded = false) {} }
+                    if (!retiredAll && now.retired.size > SHOWN_RETIRED) item(key = "retired-all") {
+                        Row(Modifier.fillMaxWidth().heightIn(min = Dim.row).tap { retiredAll = true }.padding(horizontal = Dim.pad), verticalAlignment = Alignment.CenterVertically) { T("Show all ${now.retired.size}", color = Hc.colors.accent) }
+                    }
                 }
             }
         }
@@ -192,9 +215,11 @@ private fun PersonRow(now: Snapshot, row: TeamRow, workspace: Workspace, isFolde
 fun ChatsList(now: Snapshot, me: String, workspace: Workspace) {
     val c = Hc.colors
     LazyColumn(Modifier.fillMaxSize(), contentPadding = LIST_END) {
-        item { SectionTitle("Groups", now.chats.size) }
-        items(now.chats, key = { it.id }) { chat ->
-            ListRow(Address.chat(chat.id), chat.title, workspace, detail = chat.last,
+        // A chat of two stands with the person under People, so it is not listed twice.
+        val groups = now.chats.filter { now.withWhom(it) == null }
+        item { SectionTitle("Groups", groups.size) }
+        items(groups, key = { it.id }) { chat ->
+            ListRow(Address.chat(chat.id), chat.title, workspace, detail = if (chat.peer) "Another company · " + chat.last else chat.last,
                 lead = { Box(Modifier.size(30.dp).background(c.line.copy(alpha = 0.5f), Shape), contentAlignment = Alignment.Center) { Icon("chats", c.ink2, size = 18.dp) } },
                 trailing = { Count(chat.unread) })
         }
@@ -223,7 +248,7 @@ fun TicketsList(now: Snapshot, me: String, workspace: Workspace) {
         LazyColumn(Modifier.weight(1f), contentPadding = LIST_END) {
             if (shown.isEmpty()) item { Empty("No tickets here.") }
             items(shown, key = { it.id }) { t ->
-                ListRow(Address.ticket(t.id), t.title, workspace, detail = listOfNotNull(t.id, t.assignee?.let { "@$it" }, t.project).joinToString(" · "),
+                ListRow(Address.ticket(t.id), t.title, workspace, detail = listOfNotNull(t.id, t.assignee?.let { "@$it" }, t.project.ifEmpty { null }).joinToString(" · "),
                     trailing = { Pill(t.status, statusTone(t.status)) })
             }
         }

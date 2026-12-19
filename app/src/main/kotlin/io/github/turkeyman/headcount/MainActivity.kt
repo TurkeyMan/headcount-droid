@@ -1,5 +1,7 @@
 package io.github.turkeyman.headcount
 
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -37,7 +39,7 @@ class MainActivity : ComponentActivity() {
                 if (company == null) ConnectScreen(model)
                 else {
                     val workspace = rememberSaveable(company, saver = Workspace.Saver) { Workspace() }
-                    Shell(company, workspace, model.theme, model::chooseTheme, model::leaveCompany)
+                    Shell(company, workspace, model.theme, model::chooseTheme, model.others, { entry -> lifecycleScope.launch { model.switchTo(entry) } }, model::signInAgain, model.error, model::leaveCompany)
                 }
             }
         }

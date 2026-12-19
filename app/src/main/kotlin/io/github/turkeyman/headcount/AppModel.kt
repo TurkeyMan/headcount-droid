@@ -6,11 +6,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import io.github.turkeyman.headcount.core.Company
 import io.github.turkeyman.headcount.core.sample.SampleCompany
 import io.github.turkeyman.headcount.core.serve.CompanyEntry
 import io.github.turkeyman.headcount.core.serve.ServeAddress
+import io.github.turkeyman.headcount.core.serve.LiveCompany
+import io.github.turkeyman.headcount.core.serve.Notebook
 import io.github.turkeyman.headcount.core.serve.ServeClient
+import io.github.turkeyman.headcount.core.serve.ServeRefused
 import io.github.turkeyman.headcount.core.serve.ServeSession
 import io.github.turkeyman.headcount.core.serve.ServeUnavailable
 import io.github.turkeyman.headcount.core.serve.SignInFailed
@@ -24,55 +33,130 @@ import java.util.concurrent.TimeUnit
  * has got. The interface draws from this and calls it; the work itself is the core's.
  */
 class AppModel(application: Application) : AndroidViewModel(application) {
+    private companion object { const val ONLY = "-" }
     /** How far connecting to a Serve has got. */
     sealed interface Serve {
         data object None : Serve
-        data class Found(val origin: String, val bootstrapped: Boolean, val rememberAllowed: Boolean) : Serve
+        data class Found(val origin: String) : Serve
         data class SignedIn(val origin: String, val user: String, val companies: List<CompanyEntry>) : Serve
     }
 
     private val preferences = application.getSharedPreferences("app", Context.MODE_PRIVATE)
     private val credentials = KeystoreCredentialStore(application)
-    private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+    // A redirect is refused: a credential is sent only to the Serve that was signed in to, and Serve's API sends none.
+    private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false)
+        // Serve lists where a person is signed in by what the client calls itself, so the app says what it is and on what.
+        .addInterceptor { chain -> chain.proceed(chain.request().newBuilder().header("User-Agent", "Headcount for Android on ${android.os.Build.MODEL}").build()) }
+        .build()
     private var session: ServeSession? = null
+    private var client: ServeClient? = null
+    private var live: CoroutineScope? = null
 
     var company by mutableStateOf<Company?>(null); private set
     var serve by mutableStateOf<Serve>(Serve.None); private set
     var busy by mutableStateOf(false); private set
     /** Why the last thing asked for did not happen, in words for the person. */
     var error by mutableStateOf<String?>(null); private set
+    /** Something to know that is not a failure, such as a sign-in that will not be remembered. */
+    var note by mutableStateOf<String?>(null); private set
+    /** When sign-in may be tried again, in the clock's milliseconds; a Serve that throttles answers no sooner. */
+    var signInFrom by mutableStateOf(0L); private set
     var theme by mutableStateOf(preferences.getString("theme", "system") ?: "system"); private set
     val lastAddress: String get() = preferences.getString("address", "") ?: ""
 
     init {
         // The sample company comes back if it was what was open; a Serve is asked for again.
         if (preferences.getBoolean("sample", false)) company = SampleCompany()
+        if (lastAddress.isNotEmpty()) viewModelScope.launch { findServe(lastAddress) }
     }
 
     fun chooseTheme(name: String) { theme = name; preferences.edit().putString("theme", name).apply() }
 
-    fun openSample() { company = SampleCompany(); preferences.edit().putBoolean("sample", true).apply() }
+    fun openSample() { leaveCompany(); company = SampleCompany(); preferences.edit().putBoolean("sample", true).apply() }
 
-    fun leaveCompany() { company = null; preferences.edit().putBoolean("sample", false).apply() }
+    fun leaveCompany() { company = null; live?.cancel(); live = null; preferences.edit().putBoolean("sample", false).remove("company").apply() }
 
-    fun forgetServe() { session = null; serve = Serve.None; error = null }
+    /** Opens a company of the Serve signed in to; null is a Serve with one unregistered company. */
+    suspend fun openCompany(entry: CompanyEntry?) = attempt { open(entry) }
 
-    /** Looks for a Serve at what was typed. A remembered sign-in for it is taken up at once. */
+    /** The id of the company of a Serve that is open, to tell it from the others. */
+    private var openId by mutableStateOf<String?>(null)
+
+    /** The other companies the signed-in person may open, to go to without signing out. */
+    val others: List<CompanyEntry> get() = if (company?.isSample != false) emptyList() else (serve as? Serve.SignedIn)?.companies.orEmpty().filter { it.id != openId }
+
+    /** Leaves the company that is open for another. The one left stays open until the other has been read, so a failure leaves things as they were. */
+    suspend fun switchTo(entry: CompanyEntry) = attempt { val was = live; open(entry); was?.cancel() }
+
+    private suspend fun open(entry: CompanyEntry?) {
+        val scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
+        val held = session ?: throw SignInRequired()
+        // What the reader has read is kept apart for each Serve, account and company.
+        val key = "read:${held.origin}:${(serve as? Serve.SignedIn)?.user}:${entry?.id ?: ONLY}"
+        val notes = object : Notebook {
+            override fun read() = preferences.getString(key, null)
+            override fun write(text: String) { preferences.edit().putString(key, text).apply() }
+        }
+        try { company = LiveCompany.open(client ?: throw SignInRequired(), entry, scope, notes = notes) } catch (e: Exception) { scope.cancel(); throw e }
+        live = scope
+        openId = entry?.id
+        preferences.edit().putBoolean("sample", false).putString("company", entry?.id ?: ONLY).apply()
+    }
+
+    fun forgetServe() { session = null; client = null; serve = Serve.None; error = null; if (company?.isSample == false) leaveCompany() }
+
+    /**
+     * Takes what was typed as the address of a Serve and offers sign-in there. Nothing is asked of the address first:
+     * a Serve open to the internet answers nobody but a sign-in, so the sign-in itself is what finds it. A remembered
+     * sign-in for it is taken up at once; if the Serve cannot be reached, the sign-in form stays to try again.
+     */
     suspend fun findServe(typed: String) = attempt {
         val origin = ServeAddress.parse(typed)
-        val found = ServeSession(origin, http, credentials) { serve = Serve.None }
-        val status = found.status()
+        val found = ServeSession(origin, http, credentials) { viewModelScope.launch { ended(origin) } }
         session = found
         preferences.edit().putString("address", origin).apply()
-        serve = Serve.Found(origin, status.bootstrapped, status.rememberAllowed)
-        if (found.signedIn) try { serve = signedIn(found) } catch (_: SignInRequired) {}
+        serve = Serve.Found(origin)
+        if (found.signedIn) try { arrive(found) } catch (_: SignInRequired) {}
     }
 
     /** True when signed in. */
     suspend fun signIn(login: String, password: String, remember: Boolean): Boolean = attempt {
         val held = session ?: return@attempt
         held.signIn(login, password, remember)
-        serve = signedIn(held)
+        // Asking to be remembered is not refused where a Serve remembers no one: the sign-in just lasts for this run.
+        note = "This Serve does not remember sign-ins. You stay signed in until the app is closed.".takeIf { remember && !held.isRemembered }
+        arrive(held)
+    }
+
+    /** Reads who is signed in and what they may open. The company that was open comes back with the sign-in. */
+    private suspend fun arrive(held: ServeSession) {
+        val signed = signedIn(held)
+        serve = signed
+        preferences.getString("company", null)?.let { was ->
+            if (company == null && (was == ONLY || signed.companies.any { it.id == was })) open(signed.companies.firstOrNull { it.id == was })
+        }
+    }
+
+    /**
+     * Leaves the company for the sign-in form of the same Serve, to sign in afresh. For when the company is no longer
+     * current and waiting does not help: a Serve stays silent to a sign-in it has forgotten, which reads the same
+     * as a Serve that cannot be reached. The company comes back once signed in.
+     */
+    /**
+     * Serve has ended the sign-in: signed out elsewhere, revoked, or run out. The company is left for the sign-in form
+     * of the same Serve, which says why, and comes back once signed in.
+     */
+    private fun ended(origin: String) {
+        if (session?.origin != origin) return
+        company = null; live?.cancel(); live = null; client = null
+        serve = Serve.Found(origin)
+        error = "This sign-in has ended. Sign in again."
+    }
+    fun signInAgain() {
+        val held = session ?: return
+        company = null; live?.cancel(); live = null
+        held.forget(); client = null; error = null
+        serve = Serve.Found(held.origin)
     }
 
     suspend fun signOut() = attempt {
@@ -82,17 +166,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun signedIn(session: ServeSession): Serve.SignedIn {
         val client = ServeClient(session)
+        this.client = client
         return Serve.SignedIn(session.origin, client.user(), client.companies())
     }
 
     /** Runs one thing asked for, showing that it is under way and, if it fails, why. True when it worked. */
     private suspend fun attempt(run: suspend () -> Unit): Boolean {
         if (busy) return false
-        busy = true; error = null
+        busy = true; error = null; note = null
         return try { run(); true }
         catch (e: ServeAddress.Invalid) { error = e.message; false }
-        catch (e: SignInFailed) { error = e.message + (e.retryAfterSeconds?.let { " Try again in $it s." } ?: ""); false }
+        catch (e: SignInFailed) { e.retryAfterSeconds?.let { signInFrom = System.currentTimeMillis() + it * 1000 }; error = e.message; false }
         catch (e: ServeUnavailable) { error = e.message; false }
+        catch (e: ServeRefused) { error = e.message; false }
         catch (e: SignInRequired) { error = "Sign in again."; false }
         finally { busy = false }
     }

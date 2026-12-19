@@ -1,7 +1,9 @@
 package io.github.turkeyman.headcount.core.serve
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.long
 
 @Serializable
@@ -10,15 +12,20 @@ data class CompanyEntry(val id: String, val name: String)
 @Serializable
 private data class Registry(val companies: List<CompanyEntry> = emptyList())
 
+/** Serve carried out the request and refused it, with its reason in words. */
+class ServeRefused(message: String, val status: Int) : Exception(message)
+
 /**
- * What a signed-in person asks of a Serve before and while working in a company. Every route is named here once;
- * an interface never writes one itself.
+ * The requests a signed-in person makes of a Serve, in the four ways the web client's transport has:
+ * a read, a read offered only as a tool, a change through a route and a change through a tool.
+ * Every request is marked with the account it is made for, so one made after an account switch fails closed.
  *
- * This is the start of the named API the web client has in core/api.js. It grows a function at a time as screens
- * come to need them, and a Company built on it replaces the sample one.
+ * A change is sent once. When its reply is lost the outcome is unknown, and the caller must say so rather than send
+ * it again: there is no write journal here yet, as there is in the web client.
  */
 class ServeClient(private val session: ServeSession) {
     private var user: String? = null
+    val origin: String get() = session.origin
 
     /** The signed-in Serve account id. Throws [SignInRequired] when there is no session. */
     suspend fun user(): String {
@@ -26,23 +33,41 @@ class ServeClient(private val session: ServeSession) {
         val reply = session.call("/api/auth/me")
         if (reply.status == 401) throw SignInRequired()
         if (!reply.ok) throw ServeUnavailable("Could not load the signed-in account.")
-        val id = (json.parseToJsonElement(reply.body) as JsonObject)["id"] as? kotlinx.serialization.json.JsonPrimitive ?: throw ServeUnavailable("Serve returned an invalid account.")
+        val id = (json.parseToJsonElement(reply.body) as? JsonObject)?.get("id") as? JsonPrimitive ?: throw ServeUnavailable("Serve returned an invalid account.")
         return id.long.toString().also { user = it }
     }
 
     /** The companies this person may open. */
-    suspend fun companies(): List<CompanyEntry> = json.decodeFromString<Registry>(read("/api/company-registry")).companies
+    suspend fun companies(): List<CompanyEntry> = json.decodeFromString<Registry>(send("/api/company-registry", null)).companies
 
-    /** The shared picture of one company, as Serve sends it. [company] is null for a Serve with a single unregistered company. */
-    suspend fun state(company: String?): JsonObject = json.parseToJsonElement(read(base(company) + "state")) as JsonObject
+    /** The API prefix of one company; null is a Serve with a single unregistered company. */
+    fun base(company: String?) = if (company == null) "/api/" else "/api/company/$company/"
 
-    private fun base(company: String?) = if (company == null) "/api/" else "/api/company/$company/"
+    /** A GET of [path] under a company, such as "state" or "ticket/T-1". */
+    suspend fun read(company: String?, path: String): JsonElement = json.parseToJsonElement(send(base(company) + path, null))
 
-    /** A GET marked with the account it is made for, so a request made after an account switch fails closed. */
-    private suspend fun read(path: String): String {
-        val reply = session.call(path, headers = mapOf("X-Headcount-User" to user()))
+    /** A GET of a file under a company, such as "attachment/A-1". */
+    suspend fun file(company: String?, path: String): ByteArray = reply(base(company) + path, null).bytes
+
+    /** A read offered only as a tool, such as "decision_list". Gives the tool's result. */
+    suspend fun query(company: String?, tool: String, args: JsonObject = JsonObject(emptyMap())): JsonElement = run(company, tool, args)
+
+    /** A change made through a tool, such as "conv_post". Gives the tool's result. Sent once; see the class note. */
+    suspend fun run(company: String?, tool: String, args: JsonObject): JsonElement {
+        val reply = json.parseToJsonElement(send(base(company) + "tool/" + tool, args.toString())) as? JsonObject
+        if ((reply?.get("ok") as? JsonPrimitive)?.content != "true") throw ServeRefused((reply?.get("error") as? JsonPrimitive)?.content ?: "Serve refused $tool.", 200)
+        return reply?.get("result") ?: JsonObject(emptyMap())
+    }
+
+    private suspend fun send(path: String, body: String?): String = reply(path, body).body
+
+    private suspend fun reply(path: String, body: String?): ServeReply {
+        val reply = session.call(path, if (body == null) "GET" else "POST", body, mapOf("X-Headcount-User" to user()))
         if (reply.status == 401) throw SignInRequired()
-        if (!reply.ok) throw ServeUnavailable("Serve refused $path (HTTP ${reply.status}).")
-        return reply.body
+        if (!reply.ok) {
+            val reason = try { ((json.parseToJsonElement(reply.body) as JsonObject)["error"] as JsonPrimitive).content } catch (_: Exception) { "HTTP ${reply.status}" }
+            throw ServeRefused(reason, reply.status)
+        }
+        return reply
     }
 }

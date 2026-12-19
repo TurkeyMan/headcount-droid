@@ -44,6 +44,11 @@ private val PATHS = mapOf(
     "neon" to "M5 13V3l6 10V3",
     "hydrogen" to "M8 13.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11ZM8 8h.01",
     // Only here: sending, the views that are open, a tick.
+    "gauge" to "M2.5 11a5.5 5.5 0 1 1 11 0M8 11l2.5-3.5",
+    "file" to "M4.5 2.5h4.5l3 3v8h-7.5ZM9 2.5v3h3",
+    "rest" to "M3 4h4.5L3 9.5h4.5M9.5 8h3.5l-3.5 4.5h3.5",
+    "handover" to "M2.5 5.5h10l-2.5-2.5M13.5 10.5h-10l2.5 2.5",
+    "plus" to "M8 3v10M3 8h10",
     "send" to "M8 13V3M3.5 7.5 8 3l4.5 4.5",
     "views" to "M5 2.5h8.5V11M2.5 5h8.5v8.5H2.5Z",
     "check" to "M3.5 8.5 6.5 11.5 12.5 4.5",

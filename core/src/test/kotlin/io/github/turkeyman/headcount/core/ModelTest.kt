@@ -5,14 +5,10 @@ import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.AttentionKind
 import io.github.turkeyman.headcount.core.model.Change
 import io.github.turkeyman.headcount.core.model.ModelOption
-import io.github.turkeyman.headcount.core.model.RecordEntry
 import io.github.turkeyman.headcount.core.model.Running
-import io.github.turkeyman.headcount.core.model.SessionPart
-import io.github.turkeyman.headcount.core.model.Step
 import io.github.turkeyman.headcount.core.model.TextPart
 import io.github.turkeyman.headcount.core.model.Warmth
 import io.github.turkeyman.headcount.core.model.effortNote
-import io.github.turkeyman.headcount.core.model.gathered
 import io.github.turkeyman.headcount.core.model.modelStrength
 import io.github.turkeyman.headcount.core.model.splitReferences
 import io.github.turkeyman.headcount.core.sample.SampleCompany
@@ -36,6 +32,11 @@ class ModelTest {
         // An address inside a URL or an email is not a reference.
         assertEquals(1, splitReferences("mail me@example.com or see https://x.test/T-1").size)
         assertNull(Address.ofRef("T-"))
+        // A link may name one post of a chat; the chat is the thing opened and the post is what it points at.
+        val post = splitReferences("See C-88:412.")[1].address!!
+        assertEquals(listOf("chat/C-88:412", "412", "chat/C-88", null), listOf(post.key, post.post, post.whole.key, post.whole.post))
+        // Someone of another company is one name and opens nothing; neither half is taken for a person here.
+        assertEquals(listOf(TextPart("Ask @design:alex or "), TextPart("@morgan", Address.chatWith("morgan"))), splitReferences("Ask @design:alex or @morgan"))
     }
 
     @Test fun `an address is described from the snapshot and a missing one is not thrown on`() {
@@ -66,9 +67,9 @@ class ModelTest {
 
     @Test fun `a posted message joins the conversation`() = runBlocking {
         val address = Address.chatWith("riley")
-        val before = company.messages(address).first().size
+        val before = company.talk(address).first().messages.size
         company.post(address, "Everything since the last seen event.")
-        assertEquals(before + 1, company.messages(address).first().size)
+        assertEquals(before + 1, company.talk(address).first().messages.size)
     }
 
     @Test fun `search finds across kinds`() {
@@ -80,23 +81,16 @@ class ModelTest {
     @Test fun `a Serve address is an origin, over https unless it is this machine`() {
         assertEquals("https://serve.example", ServeAddress.parse(" serve.example/ "))
         assertEquals("https://serve.example:8443", ServeAddress.parse("https://serve.example:8443"))
+        // A Serve open to the internet answers on a port of its own beside the web client's, and the port is kept however it is typed.
+        for (typed in listOf("https://headcount.example.com:4780", "headcount.example.com:4780", " https://headcount.example.com:4780/ ", "HTTPS://Headcount.Example.com:4780"))
+            assertEquals("https://headcount.example.com:4780", ServeAddress.parse(typed))
+        assertEquals("https://headcount.example.com", ServeAddress.parse("https://headcount.example.com:443"))
         assertEquals("http://localhost:4780", ServeAddress.parse("localhost:4780"))
         assertEquals("http://localhost:4780", ServeAddress.parse("http://localhost:4780"))
         assertThrows(ServeAddress.Invalid::class.java) { ServeAddress.parse("http://serve.example") }
         assertThrows(ServeAddress.Invalid::class.java) { ServeAddress.parse("http://10.0.2.2:4780") }
         assertThrows(ServeAddress.Invalid::class.java) { ServeAddress.parse("https://serve.example/c/x/") }
         assertThrows(ServeAddress.Invalid::class.java) { ServeAddress.parse("") }
-    }
-
-    @Test fun `a result joins the latest unanswered call of its tool, and words end a stretch of steps`() {
-        val parts = gathered(listOf(
-            RecordEntry(1, "call", null, "Read", "a"), RecordEntry(2, "call", null, "Read", "b"), RecordEntry(3, "result", null, "Read", "B"),
-            RecordEntry(4, "result", null, "Bash", "stray"), RecordEntry(5, "text", "assistant", null, "So"), RecordEntry(6, "call", null, "Bash", """{"command":"ls\n pwd"}"""),
-            RecordEntry(7, "call", null, "Grep", """{"pattern":"x","glob":["*.kt"]}""")))
-        assertEquals(listOf(
-            SessionPart.Steps(1, listOf(Step(1, "Read", "a", null), Step(2, "Read", "b", "B"), Step(4, "Bash", "", "stray"))),
-            SessionPart.Said(5, "So"), SessionPart.Steps(6, listOf(Step(6, "Bash", "ls\n pwd", null), Step(7, "Grep", "pattern: x\nglob: [\"*.kt\"]", null)))), parts)
-        assertEquals("Read ×2, Bash", (parts[0] as SessionPart.Steps).names)
     }
 
     @Test fun `a choice of model says how it would be carried out, and an effort where it stands against the default`() {

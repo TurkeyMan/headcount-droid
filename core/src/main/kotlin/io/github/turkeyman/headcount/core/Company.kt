@@ -7,6 +7,8 @@ import io.github.turkeyman.headcount.core.model.LogEntry
 import io.github.turkeyman.headcount.core.model.Memory
 import io.github.turkeyman.headcount.core.model.MemoryText
 import io.github.turkeyman.headcount.core.model.Message
+import io.github.turkeyman.headcount.core.model.Picture
+import io.github.turkeyman.headcount.core.model.Talk
 import io.github.turkeyman.headcount.core.model.Person
 import io.github.turkeyman.headcount.core.model.Running
 import io.github.turkeyman.headcount.core.model.SessionRecord
@@ -31,11 +33,23 @@ interface Company {
 
     val snapshot: StateFlow<Snapshot>
 
-    /** The messages of a conversation, oldest first. */
-    fun messages(address: Address): Flow<List<Message>>
+    /** Why [snapshot] is not current, in words for the person; null while it is. */
+    val trouble: StateFlow<String?>
 
-    /** An agent's latest session as it ran, oldest first; null where it has never run. */
-    fun session(handle: String): Flow<SessionRecord?>
+    /** A conversation, kept current. While it is collected the conversation counts as being read, so nothing in it is unread. */
+    fun talk(address: Address): Flow<Talk>
+
+    /** The posts of a conversation around one of them, for a post older than those [talk] gives. */
+    suspend fun talkAround(address: Address, post: String): List<Message>
+
+    /**
+     * One of an agent's sessions as it ran, oldest first: [chosen] by its id, else the one in progress, else the
+     * latest. Null where the agent has never run.
+     */
+    fun session(handle: String, chosen: String? = null): Flow<SessionRecord?>
+
+    /** An earlier session of an agent, read once: it has ended, so it is not followed. */
+    suspend fun sessionRead(handle: String, id: String): SessionRecord
 
     /** What an agent has done lately, newest first: tickets moved, progress noted, where and why it stopped. */
     fun activity(handle: String): Flow<List<LogEntry>>
@@ -68,7 +82,17 @@ interface Company {
     suspend fun ticket(id: String): TicketDetail?
     suspend fun article(slug: String): Article?
 
-    suspend fun post(address: Address, text: String)
+    /** Says [text] in a conversation, with any [pictures]. A first message to a person opens their chat. */
+    suspend fun post(address: Address, text: String, pictures: List<Picture> = emptyList())
+
+    /** Retires an agent for good. The company refuses while they have work in hand, and says what. */
+    suspend fun retire(handle: String)
+
+    /** Brings back one who has retired, to their pool, without starting a turn. */
+    suspend fun restore(handle: String)
+
+    /** Deletes an agent and their records, retiring them first. Gives what could not be removed or found, to be dealt with by hand. */
+    suspend fun remove(handle: String): List<String>
 
     /** Answers a decision with one of its choices and an optional note. */
     suspend fun answer(decision: String, choice: Int, note: String)

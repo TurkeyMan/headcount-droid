@@ -1,0 +1,297 @@
+package io.github.turkeyman.headcount.core.serve
+
+import io.github.turkeyman.headcount.core.model.Memory
+import io.github.turkeyman.headcount.core.model.MemoryText
+import io.github.turkeyman.headcount.core.model.ModelOption
+import io.github.turkeyman.headcount.core.model.PromptPart
+import io.github.turkeyman.headcount.core.model.Arriving
+import io.github.turkeyman.headcount.core.model.SessionPart
+import io.github.turkeyman.headcount.core.model.SessionRef
+import io.github.turkeyman.headcount.core.model.StepIs
+import io.github.turkeyman.headcount.core.model.ToldItem
+import io.github.turkeyman.headcount.core.model.Step
+import io.github.turkeyman.headcount.core.model.Address
+import io.github.turkeyman.headcount.core.model.AgentState
+import io.github.turkeyman.headcount.core.model.AttentionKind
+import io.github.turkeyman.headcount.core.model.Tone
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.time.Instant
+import java.time.ZoneOffset
+
+class LiveCompanyTest {
+    private val server = MockWebServer()
+    private val scope = CoroutineScope(Dispatchers.Default)
+    private val posted = mutableListOf<Pair<String, String>>()
+
+    private val state = """{"me":"manu",
+      "decisions":[{"id":"D-7","kind":"decision","from":"@riley","ticket":"T-3","question":"Which way?","options":["Left","Right"],"status":"open","asked_at":"2026-01-01T10:00:00Z","card":"card-1","why_yours":"You own it","context":null}],
+      "accounts":[{"name":"main","provider":"claude","windows":[{"key":"k","duration_ms":18000000,"label":"5-hour","used_pct":16.4,"resets_at":"2026-01-01T13:00:00+00:00"},{"key":"f","label":"Fable","used_pct":95,"resets_at":"2026-01-03T12:00:00+00:00"},{"key":"g","label":"Credit","used_pct":40,"resets_at":null}]}],
+      "org":[{"slug":"principal","reports_to":null},{"slug":"manager","reports_to":"principal"},{"slug":"vacant","reports_to":"manager"},{"slug":"coder","reports_to":"vacant"}],
+      "staff":[
+        {"handle":"manu","name":"Manu","display":"Manu","kind":"human","status":"active","positions":[{"slug":"principal","title":"Principal"}],"state":"human","model":null,"pr_links":[]},
+        {"handle":"morgan","name":"Morgan","display":"Morgan","kind":"agent","status":"active","positions":[{"slug":"manager","title":"Manager"}],"state":"sleeping","model":{"name":"claude-opus-5","runtime":"claude"},"now":"","ticket":null,"warmth":{"state":"cold"},"pr_links":[]},
+        {"handle":"ada","name":"Coder long name","display":"Ada","kind":"agent","status":"active","positions":[{"slug":"coder","title":"Coder"}],"state":"working","session":"S-9","model":{"name":"gpt-sol","runtime":"codex"},"now":"Writing tests","ticket":"T-3","waiting":[{"who":"@manu","why":"decision","ref":"D-7","title":"Which way?"}],"warmth":null,"pr_links":[{"number":12,"state":"open","label":"#12"}]},
+        {"handle":"loose","name":"Loose","display":"Loose","kind":"agent","status":"active","positions":[],"state":"needs_input","model":null,"pr_links":[]},
+        {"handle":"gone","name":"Gone","display":"Gone","kind":"agent","status":"retired","admin_retired":true,"finished_at":"2026-01-01T10:00:00Z","positions":[{"slug":"coder","title":"Coder"}],"state":"retired","model":null,"pr_links":[]}]}"""
+
+    @Before fun start() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                fun ok(body: String) = MockResponse().setBody(body)
+                return when {
+                    path == "/api/auth/login" -> ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}""")
+                    path == "/api/auth/me" -> ok("""{"id":7}""")
+                    path == "/api/company/acme/state" -> ok(state)
+                    path.startsWith("/api/company/acme/conversation-page") -> ok("""{"rows":[{"id":"C-5","title":"Planning","messages":3,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@morgan"]},{"id":"C-6","title":"@manu ↔ @design:alex","messages":2,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@design:alex"],"cross_company":true}]}""")
+                    path == "/api/company/acme/tickets" -> ok("""[{"ref":"T-3","title":"Build it","status":"in_progress","assignee":"@ada","now":"Half done","tags":["web"]}]""")
+                    path == "/api/company/acme/inbox" -> ok("""[
+                        {"id":3,"body":"@ada in C-5:91 \"Planning\": done","created_at":"2026-01-01T11:59:30Z","read":0,"type":"message.posted"},
+                        {"id":2,"body":"@ada in C-5:90 \"Planning\": nearly","created_at":"2026-01-01T11:50:00Z","read":0,"type":"message.posted"},
+                        {"id":1,"body":"@morgan signed off T-3","created_at":"2026-01-01T09:00:00Z","read":0,"type":"ticket.signed_off"},
+                        {"id":0,"body":"@ada in C-9:1 \"Old\": seen","created_at":"2026-01-01T08:00:00Z","read":1,"type":"message.posted"}]""")
+                    path == "/api/company/acme/staff/morgan" -> ok("""{"handle":"morgan","dm":"C-5"}""")
+                    path == "/api/company/acme/staff/ada" -> ok("""{"handle":"ada","dm":null,"system_prompt":"You are Ada.\n\n## Rules\n\nBe brief and kind.","context":{"personal":[{"key":"k1","summary":"One"}],"positions":[{"slug":"coder","title":"Coder","notes":[{"key":"k2","summary":"Two"}]}],"projects":[{"slug":"web","name":"Web","notes":[]}]},"effort":null,"resolved":{"account":"main","model":"claude-opus-5"},"sessions":[{"id":"S-9","status":"running","turns":4,"cost_usd":1.5,"ticket":"T-3","model":"gpt-sol","created_at":"2026-01-01T10:00:00Z","switching":{"pending":{"model":"gpt-sol","account":"other"},"handover":null}},{"id":"S-8","status":"done","turns":2,"ticket":null,"imported":true}],"active":{"session":"S-9","account":"spare","model":"gpt-sol","effort":{"value":"high","levels":["low","high"],"default_effort":"low","override":"high"}}}""")
+                    path == "/api/company/acme/memory?scope=coder&key=k2" -> ok("""{"key":"k2","value":"All of two","summary":"Two","updated_at":"2026-01-01T10:00:00Z","updated_by":"@morgan"}""")
+                    path == "/api/company/acme/accounts" -> ok("""{"accounts":[{"name":"main","usage":{"models":[{"id":"claude-opus-5","default_effort":"high"}]}}]}""")
+                    path == "/api/company/acme/model-options" -> ok("""{"models":[{"id":"claude-opus-5","name":"Opus 5","provider":"claude","accounts":["main"],"effort_by_account":{"main":["low","high"]}},{"id":"gpt-sol","name":"gpt-sol","provider":"codex","accounts":["spare","other"],"uses":3},{"id":"gpt-sol-mini","name":"gpt-sol-mini","provider":"codex","accounts":["spare"]}]}""")
+                    path == "/api/company/acme/conversation/C-6" -> ok("""{"id":"C-6","cross_company":true,"delivery":"queued","messages":[{"id":95,"author":"@design:alex","at":"2026-01-01T11:50:00Z","body":"Our T-3"}]}""")
+                    path == "/api/company/acme/conversation/C-5?around_id=40&before=8&after=8" -> ok("""{"id":"C-5","messages":[{"id":40,"author":"@ada","at":"2026-01-01T08:00:00Z","body":"early"}]}""")
+                    path == "/api/company/acme/conversation/C-5" -> ok("""{"id":"C-5","messages":[{"id":90,"author":"@ada","at":"2026-01-01T11:50:00Z","body":"nearly"}]}""")
+                    path == "/api/company/acme/ticket/T-3" -> ok("""{"ref":"T-3","title":"Build it","status":"in_progress","assignee":"@ada","owner":"@morgan","priority":"high","now":"Half done","tags":["web"],"project":"P:web",
+                        "brief":"## Problem\nIt is missing.\n\nBuild it.","result":null,"parent":{"ref":"T-1","title":"Epic","status":"in_progress"},"review":{"round":2,"reviewer":"@morgan","submitted_at":null,"criteria":[{"id":"clear-text","text":"Plain words"}],"result":{"verdict":"changes_requested","summary":"One thing","findings":[{"priority":"high","location":"a.kt:3","change":"Rename it"}]}},"items":[{"kind":"scope","text":"Sub","state":"open","outcome":null,"sub":{"ref":"T-4","title":"Part","status":"open"}},{"kind":"scope","text":"The thing","state":"done","outcome":"Built"},{"kind":"check","text":"Tests pass","state":"open","outcome":null}],
+                        "depends_on":[{"ref":"T-2"}],"code_refs":[{"pr_url":"https://github.com/o/r/pull/12"}],"log":{"total":1,"entries":[{"at":"2026-01-01T09:00:00Z","by":"@ada","body":"started"}]}}""")
+                    path == "/api/company/acme/session/S-9/record?tail=300" -> ok("""{"total":9,"entries":[{"n":5,"kind":"text","role":"user","name":null,"text":"Go on"},{"n":6,"kind":"call","role":null,"name":"Bash","text":"{\"command\":\"npm test\"}"},{"n":7,"kind":"result","role":null,"name":"Bash","text":"ok"},{"n":8,"kind":"text","role":"assistant","name":null,"text":"Done"}],"live":{"omitted":2,"entries":[{"key":"k1","kind":"call","name":"Read","text":"a.kt","truncated":true}]}}""")
+                    path == "/api/company/acme/session/S-9/notices?limit=50" -> ok("""{"more":true,"notices":[{"id":31,"kind":"notice","text":"T-3 was moved.","urgent":true,"state":"waiting","received_at":"2026-01-01T09:00:00Z"},{"id":30,"kind":"typed","from":"@manu","text":"Stop","state":"taken","entry":null,"live_key":null,"received_at":"2026-01-01T11:59:00Z"},{"id":29,"kind":"notice","text":"Old","state":"taken","entry":4,"received_at":"2026-01-01T11:59:00Z"}]}""")
+                    path == "/api/company/acme/session/S-8/record?tail=300" -> ok("""{"total":1,"entries":[{"n":1,"kind":"text","role":"assistant","name":null,"text":"Earlier"}]}""")
+                    path == "/api/company/acme/staff/ada/activity" -> ok("""{"member":"ada","events":[{"id":2,"at":"2026-01-01T11:30:00Z","summary":"T-3: half done","refs":["T-3"]},{"id":1,"at":"2026-01-01T09:00:00Z","summary":"Started T-3","refs":["T-3"]}],"older":null}""")
+                    path == "/api/company/acme/attachment/A-4" -> MockResponse().setBody(okio.Buffer().write(byteArrayOf(-119, 80, 78, 71, 0, -1)))
+                    path == "/api/company/acme/ticket/T-99" -> MockResponse().setResponseCode(400).setBody("""{"error":"No such ticket"}""")
+                    path.startsWith("/api/company/acme/tool/") -> {
+                        val tool = path.substringAfterLast('/')
+                        posted += tool to request.body.readUtf8()
+                        ok(if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
+                    }
+                    else -> MockResponse().setResponseCode(404).setBody("""{"error":"Not found"}""")
+                }
+            }
+        }
+        server.start()
+    }
+
+    @After fun stop() { scope.cancel(); server.shutdown() }
+
+    private fun open(notes: Notebook? = null): LiveCompany = runBlocking {
+        val session = ServeSession(server.url("/").toString().trimEnd('/'), OkHttpClient(), MemoryCredentialStore(), { 0 }) {}
+        session.signIn("manu", "secret", remember = false)
+        LiveCompany.open(ServeClient(session), CompanyEntry("acme", "Acme"), scope, { Instant.parse("2026-01-01T12:00:00Z") }, ZoneOffset.UTC, notes)
+    }
+
+    @Test fun `what was read is kept between runs, and a chat read since its notice no longer waits`() = runBlocking {
+        var kept: String? = null
+        val notes = object : Notebook { override fun read() = kept; override fun write(text: String) { kept = text } }
+        val before = open(notes)
+        assertTrue(before.snapshot.value.attention.any { it.address.key == "chat/C-5" })
+        before.talk(Address.chat("C-5")).first()
+        assertTrue(kept!!.contains(""""C-5":3"""))
+        // The next run starts from what was written: the chat is read up to where it stood, and its notices are seen.
+        val after = open(notes).snapshot.value
+        assertTrue(after.attention.none { it.address.key == "chat/C-5" })
+        assertEquals(0, after.chats.first { it.id == "C-5" }.unread)
+        // What was kept and cannot be read counts as nothing kept.
+        kept = "not json"
+        assertTrue(open(notes).snapshot.value.attention.any { it.address.key == "chat/C-5" })
+    }
+
+    @Test fun `the team is drawn from positions and retired workers are left out`() {
+        val company = open()
+        val now = company.snapshot.value
+        assertEquals("manu", company.me.handle)
+        assertEquals(listOf("manu", "morgan", "ada", "loose"), now.people.map { it.handle })
+        assertNull(now.person("manu")!!.reportsTo)
+        assertEquals("manu", now.person("morgan")!!.reportsTo)
+        // The position above Ada's is held by nobody, so she reports to whoever holds the next one up.
+        assertEquals("morgan", now.person("ada")!!.reportsTo)
+        // Someone with no position is still found under the reader.
+        assertEquals("manu", now.person("loose")!!.reportsTo)
+        assertEquals(AgentState.Working, now.person("ada")!!.state)
+        assertEquals("Writing tests", now.person("ada")!!.doing)
+        assertEquals(listOf("T-3"), now.person("ada")!!.tickets)
+        assertEquals(listOf("12"), now.person("ada")!!.prs)
+        assertEquals("main", now.person("morgan")!!.account)
+        assertNull(now.person("ada")!!.account)
+    }
+
+    @Test fun `a limit shows how much is used, how far through it is and when it ends`() {
+        val windows = open().snapshot.value.accounts.single().windows
+        val window = windows[0]
+        // A limit Serve gives no length is an allowance: it has no place in a period, and its use alone colours it.
+        assertNull(windows[1].elapsed)
+        assertEquals("2 d", windows[1].resets)
+        assertEquals(Tone.Failed, windows[1].tone)
+        assertNull(windows[2].elapsed)
+        assertEquals("", windows[2].resets)
+        assertEquals(Tone.Working, windows[2].tone)
+        assertEquals(16, window.used)
+        assertEquals(80, window.elapsed)
+        assertEquals("1 h", window.resets)
+        assertEquals("Anthropic", open().snapshot.value.accounts.single().maker)
+    }
+
+    @Test fun `decisions come first, then one row for each thing unread notices are about`() {
+        val attention = open().snapshot.value.attention
+        assertEquals(listOf(AttentionKind.Decision, AttentionKind.Chat, AttentionKind.Notice), attention.map { it.kind })
+        assertEquals(listOf("decision/D-7", "chat/C-5", "ticket/T-3"), attention.map { it.address.key })
+        assertEquals("Planning", attention[1].title)
+        assertEquals("2 new messages · just now", attention[1].detail)
+        assertEquals("Asked 2 h ago · T-3", attention[0].detail)
+    }
+
+    @Test fun `lists carry chats, tickets and articles`() {
+        val now = open().snapshot.value
+        assertEquals("3 messages · 30 min ago", now.chats.first().last)
+        assertEquals(listOf("manu", "morgan"), now.chats.first().members)
+        // A chat is read up to where it stood when first met, so nothing in it is unread yet.
+        assertEquals(listOf(0, 0), now.chats.map { it.unread })
+        assertEquals(listOf(false, true), now.chats.map { it.peer })
+        assertEquals("With @design:alex, of another company", now.describe(Address.chat("C-6")).subtitle)
+        assertEquals("in progress", now.tickets.single().status)
+        assertEquals("deploy", now.articles.single().slug)
+    }
+
+    @Test fun `a chat with another company marks what they wrote, and a post from further back is read with those around it`() = runBlocking {
+        val company = open()
+        val talk = company.talk(Address.chat("C-6")).first()
+        assertEquals(listOf(true, "queued", listOf("design:alex" to true)), listOf(talk.peer, talk.delivery, talk.messages.map { it.from to it.afar }))
+        val own = company.talk(Address("chat/C-5:40")).first()
+        assertEquals(listOf(false, null, listOf("ada" to false)), listOf(own.peer, own.delivery, own.messages.map { it.from to it.afar }))
+        assertEquals(listOf(40L), company.talkAround(Address("chat/C-5:40"), "40").map { it.id })
+    }
+
+    @Test fun `a ticket is read in full and one that is not there is null`() = runBlocking {
+        val company = open()
+        val ticket = company.ticket("T-3")!!
+        assertEquals("## Problem\nIt is missing.\n\nBuild it.", ticket.brief)
+        assertEquals(listOf("12"), ticket.prs)
+        assertEquals(listOf("T-2"), ticket.dependsOn)
+        // What the one it is assigned to waits on is said on the ticket, with where to go about it.
+        assertEquals(Address.decision("D-7") to "@ada is waiting on @manu to decide D-7: Which way?", ticket.waiting)
+        assertEquals(3, ticket.items.size)
+        assertEquals("web", ticket.summary.project)
+        // What it is part of, what is part of it, and where its review stands.
+        assertEquals(listOf("T-1" to "in progress", "T-4" to "open"), (listOfNotNull(ticket.parent) + ticket.subs).map { it.id to it.status })
+        assertEquals(listOf(2, "morgan", "changes", "One thing", listOf("high · a.kt:3: Rename it"), listOf("clear-text: Plain words")),
+            ticket.review!!.let { listOf(it.round, it.reviewer, it.verdict, it.note, it.findings, it.criteria) })
+        assertEquals("1 Jan 09:00", ticket.log.single().at.let { if (it.length == 5) "1 Jan $it" else it })
+        assertNull(company.ticket("T-99"))
+    }
+
+    @Test fun `those who have retired stand apart, and an agent is retired, brought back or deleted by name`() = runBlocking {
+        val company = open()
+        val now = company.snapshot.value
+        assertEquals(listOf("gone" to "Retired by a person 2 h ago"), now.retired.map { it.handle to it.doing })
+        assertEquals(AgentState.Retired, now.person("gone")!!.state)
+        assertTrue(now.people.none { it.handle == "gone" })
+        posted.clear()
+        company.retire("ada"); company.restore("gone")
+        assertEquals(listOf("D:/homes/gone/notes.md", "thread 7"), company.remove("gone"))
+        assertEquals(listOf("staff_retire" to """{"handle":"ada"}""", "staff_restore" to """{"handle":"gone"}""", "staff_delete" to """{"handle":"gone"}"""), posted.toList())
+    }
+
+    @Test fun `a message goes to the conversation shared with a person, or opens one`() = runBlocking {
+        val company = open()
+        posted.clear()
+        company.post(Address.chatWith("morgan"), "hello")
+        company.post(Address.chatWith("ada"), "hi")
+        company.post(Address.chat("C-5"), "", listOf(io.github.turkeyman.headcount.core.model.Picture("a.png", "AAAA")))
+        assertEquals(listOf("conv_post", "conv_open", "conv_post"), posted.map { it.first })
+        assertEquals("""{"conversation":"C-5","message":"","images":[{"name":"a.png","data":"AAAA"}]}""", posted[2].second)
+        assertEquals("""{"conversation":"C-5","message":"hello"}""", posted[0].second)
+        assertEquals("""{"members":["ada"],"message":"hi"}""", posted[1].second)
+    }
+
+    @Test fun `an agent's session is read oldest first and its activity newest first, and an image as its bytes`() = runBlocking {
+        val company = open()
+        val session = company.session("ada").first()!!
+        assertEquals(listOf("S-9", "working", 4, 9, 4, "$1.50", "T-3", "gpt-sol", "2 h ago", 2, true),
+            listOf(session.id, session.status, session.turns, session.total, session.shown, session.cost, session.ticket, session.model, session.began, session.underWay, session.arrivingMore))
+        assertEquals(listOf("Told" to false, "Steps" to false, "Said" to false, "Steps" to true), session.parts.map { it::class.simpleName to it.live })
+        assertEquals(listOf(Step("live:k1", "Read", "a.kt", null, StepIs.File("Read", listOf("a.kt")), live = true, cut = true)), (session.parts[3] as SessionPart.Steps).steps)
+        // One still waiting and one just taken that the record does not show yet; one the record holds is left to it.
+        assertEquals(listOf(Arriving("31", ToldItem.Notice("tickets", "T-3 was moved.", "", urgent = true), waiting = true), Arriving("30", ToldItem.Typed("@manu", "Stop"), waiting = false)), session.arriving)
+        assertEquals(listOf(SessionRef("S-9", "S-9 · working · T-3"), SessionRef("S-8", "S-8 · done · imported")), session.others)
+        assertEquals(SessionRef("S-8", "S-8 · done · imported"), session.before("S-9"))
+        assertNull(session.before("S-8"))
+        // Another of its sessions is read by choosing it, or once to be put above.
+        assertEquals("S-8", company.session("ada", "S-8").first()!!.id)
+        assertEquals(listOf(SessionPart.Said("1", "Earlier")), company.sessionRead("ada", "S-8").parts)
+        assertNull(company.session("morgan").first())
+        assertEquals(listOf("11:30" to "T-3: half done", "09:00" to "Started T-3"), company.activity("ada").first().map { it.at to it.text })
+        assertEquals(listOf<Byte>(-119, 80, 78, 71, 0, -1), company.image("A-4")!!.toList())
+        assertNull(company.image("A-5"))
+    }
+
+    @Test fun `what an agent runs on is read with what it could, and a change is carried out the way it calls for`() = runBlocking {
+        val company = open()
+        val running = company.running("ada")
+        assertEquals(listOf("S-9", "spare", "gpt-sol", "high"), listOf(running.session, running.account, running.model, running.effort))
+        assertEquals("A swap to gpt-sol on other is queued for its next turn.", running.queued)
+        assertEquals(listOf("main" to "Anthropic", "spare" to "OpenAI", "other" to "OpenAI"), running.accounts.map { it.name to it.maker })
+        assertEquals(ModelOption("claude-opus-5", "Opus 5", "", true, listOf("low", "high"), "high"), running.accounts[0].models.single())
+        // The model in use is never behind the button, and takes the default its session reports.
+        assertEquals(listOf(ModelOption("gpt-sol", "gpt-sol", "3 turns this week", false, emptyList(), "low"), ModelOption("gpt-sol-mini", "gpt-sol-mini", "", true, emptyList(), null)), running.accounts[1].models)
+        // Someone with no session can be read; a choice for them is saved.
+        val resting = company.running("morgan")
+        assertNull(resting.session)
+        posted.clear()
+        company.runOn("ada", running, "spare", "gpt-sol", null, handover = false)
+        company.runOn("ada", running, "main", "claude-opus-5", "low", handover = false)
+        company.runOn("ada", running, "other", "gpt-sol", null, handover = true)
+        company.runOn("morgan", resting, "main", "claude-opus-5", null, handover = true)
+        company.cancelQueued("ada")
+        assertEquals(listOf(
+            "session_effort" to """{"session":"S-9","effort":null,"expected":{"model":"gpt-sol","account":"spare"}}""",
+            "session_switch" to """{"session":"S-9","model":"claude-opus-5","account":"main","effort":"low"}""",
+            "session_handover" to """{"session":"S-9","model":"gpt-sol","account":"other"}""",
+            "staff_set" to """{"handle":"morgan","model":"claude-opus-5","account":"main","effort":null}""",
+            "session_switch" to """{"session":"S-9","cancel":true}"""), posted)
+    }
+
+    @Test fun `an agent's context is its prompt by headings and its memories by owner, and a session can be typed into`() = runBlocking {
+        val company = open()
+        val context = company.context("ada").first()
+        assertEquals(listOf(PromptPart("Opening", "3 words", "You are Ada."), PromptPart("Rules", "4 words", "Be brief and kind.")), context.prompt)
+        assertEquals(listOf(Memory("Personal", "@ada", "k1", "One"), Memory("Role: Coder", "coder", "k2", "Two")), context.memories)
+        assertEquals(MemoryText("All of two", "2 h ago", "morgan"), company.memory(context.memories[1]))
+        posted.clear()
+        company.tell("ada", "Stop there")
+        assertEquals(listOf("session_input" to """{"session":"S-9","text":"Stop there"}"""), posted)
+        assertThrows(ServeRefused::class.java) { runBlocking { company.tell("morgan", "Hello") } }
+        Unit
+    }
+
+    @Test fun `an answer quotes the card that was read, and is refused here without one`() {
+        val company = open()
+        posted.clear()
+        runBlocking { company.answer("D-7", 1, "") }
+        assertEquals("""{"request":"D-7","choice":"b","expected_card":"card-1"}""", posted.single().second)
+        assertThrows(ServeRefused::class.java) { runBlocking { company.answer("D-8", 0, "") } }
+        assertTrue(posted.size == 1)
+    }
+}

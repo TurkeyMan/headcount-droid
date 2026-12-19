@@ -1,6 +1,9 @@
 // Before a company is open: where is Serve, then who are you. Or the sample company, which needs neither.
 package io.github.turkeyman.headcount.connect
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -68,18 +71,19 @@ fun ConnectScreen(model: AppModel) {
         Line(strong = true)
 
         model.error?.let { Callout(Tone.Failed) { T(it, lines = 4) } }
+        model.note?.let { Callout(Tone.Waiting) { T(it, lines = 4) } }
 
         when {
-            // Signed in: live company data is the next piece of work, and the screen says so where it would be.
+            // Signed in: which company.
             serve is AppModel.Serve.SignedIn -> {
                 T("SIGNED IN", style = Hc.type.heading, color = c.ink3)
                 T(serve.origin, style = Hc.type.mono)
-                Callout(Tone.Working) {
-                    T(if (serve.companies.isEmpty()) "This Serve has one company." else "Companies you can open: " + serve.companies.joinToString(", ") { it.name }, lines = 4)
-                    T("Account ${serve.user}", style = Hc.type.small, color = c.ink2)
-                }
-                Callout(Tone.Waiting) { T("Live company data is not built into this app yet. Sign-in, renewal and the company list work; the screens still run on the sample company.", lines = 5) }
+                T("Account ${serve.user}", style = Hc.type.small, color = c.ink2)
+                if (serve.companies.isEmpty()) Button("Open the company", Modifier.fillMaxWidth(), enabled = !model.busy) { scope.launch { model.openCompany(null) } }
+                serve.companies.forEach { entry -> Button("Open ${entry.name}", Modifier.fillMaxWidth(), enabled = !model.busy) { scope.launch { model.openCompany(entry) } } }
                 Button("Sign out", Modifier.fillMaxWidth(), enabled = !model.busy) { scope.launch { model.signOut() } }
+                // Going to another Serve leaves this sign-in as it is, to come back to.
+                Button("Use another Serve", Modifier.fillMaxWidth(), enabled = !model.busy) { model.forgetServe() }
             }
             // Serve found: who are you.
             serve is AppModel.Serve.Found -> {
@@ -88,10 +92,9 @@ fun ConnectScreen(model: AppModel) {
                     T(serve.origin, Modifier.weight(1f), Hc.type.mono)
                     T("Change", style = Hc.type.small, color = c.accent)
                 }
-                if (!serve.bootstrapped) Callout(Tone.Waiting) { T("This Serve has no user yet. Create the first one in a browser on the Serve itself.", lines = 3) }
                 Field(login, { login = it }, "Username or email", keyboard = KeyboardOptions(keyboardType = KeyboardType.Email))
                 Field(password, { password = it }, "Password", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), visual = PasswordVisualTransformation())
-                if (serve.rememberAllowed) Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap { remember = !remember }, verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap { remember = !remember }, verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(22.dp).border(Dim.line, c.lineStrong, Shape).background(if (remember) c.selected else c.raised, Shape), contentAlignment = Alignment.Center) {
                         if (remember) Icon("check", c.selectedInk, size = 16.dp)
                     }
@@ -100,14 +103,19 @@ fun ConnectScreen(model: AppModel) {
                         T("Kept in the phone's keystore until you sign out", style = Hc.type.small, color = c.ink2)
                     }
                 }
-                Button(if (model.busy) "Signing in…" else "Sign in", Modifier.fillMaxWidth(), primary = true, enabled = !model.busy && login.isNotBlank() && password.isNotEmpty()) {
+                // After too many wrong passwords a Serve says how long to wait, and answers nothing sooner: the button waits with it.
+                var clock by remember { mutableStateOf(System.currentTimeMillis()) }
+                val wait = ((model.signInFrom - clock + 999) / 1000).coerceAtLeast(0)
+                LaunchedEffect(model.signInFrom) { while (System.currentTimeMillis() < model.signInFrom) { clock = System.currentTimeMillis(); delay(500) }; clock = System.currentTimeMillis() }
+                Button(if (model.busy) "Signing in…" else if (wait > 0) "Try again in ${if (wait >= 120) "${(wait + 59) / 60} min" else "$wait s"}" else "Sign in", Modifier.fillMaxWidth(), primary = true,
+                    enabled = !model.busy && wait == 0L && login.isNotBlank() && password.isNotEmpty()) {
                     scope.launch { if (model.signIn(login.trim(), password, remember)) password = "" }
                 }
             }
             // Where is Serve.
             else -> {
                 T("YOUR SERVE", style = Hc.type.heading, color = c.ink3)
-                Field(address, { address = it }, "Address", hint = "serve.example.com", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                Field(address, { address = it }, "Address", hint = "headcount.example.com:4780", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
                 T("For a Serve on your computer, run adb reverse tcp:4780 tcp:4780 and enter localhost:4780.", style = Hc.type.small, color = c.ink2, lines = 3)
                 Button(if (model.busy) "Looking…" else "Continue", Modifier.fillMaxWidth(), primary = true, enabled = !model.busy && address.isNotBlank()) { scope.launch { model.findServe(address) } }
             }

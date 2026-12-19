@@ -33,8 +33,16 @@ class Workspace(open: List<Address> = emptyList(), showing: Address? = null, tra
     /** What has been typed and not sent, by address. */
     val drafts = mutableStateMapOf<String, String>().apply { putAll(drafts) }
 
-    /** Opens [address] and shows it. */
-    fun show(address: Address) {
+    /** Which face of a view was last chosen, by address: an agent's chat, session or context. Kept while the app is open. */
+    val faces = mutableStateMapOf<String, String>()
+    /** The post a link named in a chat, by the chat's address, until the chat has marked it and brought it into sight. */
+    val pointed = mutableStateMapOf<String, String>()
+
+    /** Opens what [named] names and shows it. A link to one post of a chat opens the chat and says which post is meant. */
+    fun show(named: Address) {
+        val address = named.whole
+        // Naming a post asks for the chat itself, whichever face of the person was last read.
+        named.post?.let { pointed[address.key] = it; faces.remove(address.key) }
         if (address == showing) return
         if (address !in open) open = open + address
         trail = (trail + showing).takeLast(MAX_TRAIL)
@@ -42,7 +50,7 @@ class Workspace(open: List<Address> = emptyList(), showing: Address? = null, tra
     }
 
     /** Opens [address] without leaving what is showing: the phone's "open beside". */
-    fun openBehind(address: Address) { if (address !in open) open = open + address }
+    fun openBehind(named: Address) { val address = named.whole; named.post?.let { pointed[address.key] = it }; if (address !in open) open = open + address }
 
     /** Shows the navigator, leaving everything open. */
     fun home() {
