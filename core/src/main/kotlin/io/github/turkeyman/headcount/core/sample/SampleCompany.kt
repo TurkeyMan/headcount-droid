@@ -23,7 +23,12 @@ import io.github.turkeyman.headcount.core.model.Memory
 import io.github.turkeyman.headcount.core.model.MemoryText
 import io.github.turkeyman.headcount.core.model.promptParts
 import io.github.turkeyman.headcount.core.model.AccountOptions
+import io.github.turkeyman.headcount.core.model.Arriving
 import io.github.turkeyman.headcount.core.model.RecordEntry
+import io.github.turkeyman.headcount.core.model.Picture
+import io.github.turkeyman.headcount.core.model.Talk
+import io.github.turkeyman.headcount.core.model.SessionRef
+import io.github.turkeyman.headcount.core.model.noticeOf
 import io.github.turkeyman.headcount.core.model.SessionRecord
 import io.github.turkeyman.headcount.core.model.gathered
 import io.github.turkeyman.headcount.core.model.Running
@@ -51,23 +56,52 @@ class SampleCompany : Company {
     override val isSample = true
     override val me = Person("manu", "Manu", "Director", PersonKind.Human, AgentState.Human, null)
 
-    private val state = MutableStateFlow(Snapshot(people(), ATTENTION, DECISIONS, CHATS, tickets(), ARTICLES, pulls(), ACCOUNTS, MODELS))
+    private val state = MutableStateFlow(Snapshot(people(), ATTENTION, DECISIONS, CHATS, tickets(), ARTICLES, pulls(), ACCOUNTS, MODELS, me = "manu",
+        retired = listOf(Person("wren", "Wren", "Coder", PersonKind.Agent, AgentState.Retired, null, doing = "Finished 3 d ago"), Person("ezra", "Ezra", "Reviewer", PersonKind.Agent, AgentState.Retired, null, doing = "Retired by a person last week"))))
     override val snapshot: StateFlow<Snapshot> = state.asStateFlow()
+    override val trouble: StateFlow<String?> = MutableStateFlow(null)
 
     private val conversations = MutableStateFlow(CONVERSATIONS)
     private var nextMessage = 1000L
 
-    override fun messages(address: Address): Flow<List<Message>> = conversations.map { it[address.key].orEmpty() }.distinctUntilChanged()
+    override fun talk(address: Address): Flow<Talk> = conversations.map { Talk(it[address.whole.key].orEmpty(), peer = address.whole.key == PEER, delivery = "queued".takeIf { address.whole.key == PEER }) }.distinctUntilChanged()
 
-    override fun session(handle: String): Flow<SessionRecord?> = flowOf(listOf(
-        RecordEntry(1, "text", "user", null, "Carry on with ${state.value.person(handle)?.tickets?.firstOrNull() ?: "your work"}."),
-        RecordEntry(2, "text", "assistant", null, "The failing case is the reconnect path. I'll read the stream code first."),
-        RecordEntry(3, "call", null, "Read", "src/stream.ts"),
-        RecordEntry(4, "result", null, "Read", "export function stream(url) {\n  // reconnects after a drop\n}"),
-        RecordEntry(5, "call", null, "Bash", "npm test -- stream"),
-        RecordEntry(6, "result", null, "Bash", "14 passed, 2 failed\n  replay depth: expected 50, got 0"),
-        RecordEntry(7, "text", "assistant", null, "Two tests fail on **replay depth**. That needs a decision before going on."),
-    ).let { SessionRecord("S-1", it.size, it.size, gathered(it)) })
+    /** The sample keeps every post in hand, so one that is asked for is among them or nowhere. */
+    override suspend fun talkAround(address: Address, post: String): List<Message> = conversations.value[address.whole.key].orEmpty()
+
+    override fun session(handle: String, chosen: String?): Flow<SessionRecord?> = flowOf(sampleSession(handle, chosen ?: "S-2"))
+
+    override suspend fun sessionRead(handle: String, id: String): SessionRecord = sampleSession(handle, id)
+
+    private fun sampleSession(handle: String, id: String): SessionRecord {
+        val ticket = state.value.person(handle)?.tickets?.firstOrNull() ?: "T-425"
+        val entries = if (id == "S-1") listOf(
+            RecordEntry("1", "text", "user", null, "Start on $ticket."),
+            RecordEntry("2", "text", "assistant", null, "Read the ticket. The stream has no reconnect path yet; I'll write that first."),
+            RecordEntry("3", "call", null, "Edit", """{"file_path":"src/stream.ts"}"""),
+            RecordEntry("4", "result", null, "Edit", "ok"),
+        ) else listOf(
+            RecordEntry("1", "text", "user", null, "[Handover] You are taking over from your own previous session (S-1). Carry on from where it stands.\n\nThe reconnect path is written. Its tests are next."),
+            RecordEntry("2", "text", "user", null, "[Harness notices: 2 new]\n1. @morgan in C-3:41 \"@morgan ↔ @$handle\": How is the stream coming along?\n2. $ticket was moved to in progress.\n\nThese are automated notices from the harness, not a person speaking in this session."),
+            RecordEntry("3", "text", "assistant", null, "The failing case is the reconnect path. I'll read the stream code first."),
+            RecordEntry("4", "call", null, "Read", """{"file_path":"src/stream.ts"}"""),
+            RecordEntry("5", "result", null, "Read", "export function stream(url) {\n  // reconnects after a drop\n}"),
+            RecordEntry("6", "call", null, "Bash", """{"command":"npm test -- stream","description":"Run the stream tests"}"""),
+            RecordEntry("7", "result", null, "Bash", "14 passed, 2 failed\n  replay depth: expected 50, got 0"),
+            RecordEntry("8", "call", null, "mcp__harness__ticket_update", """{"ticket":"$ticket","now":"Two tests fail on replay depth"}"""),
+            RecordEntry("9", "result", null, "mcp__harness__ticket_update", "ok"),
+            RecordEntry("10", "call", null, "mcp__harness__conv_post", """{"conversation":"C-3","message":"Nearly there. Two tests fail on **replay depth**, which needs a decision."}"""),
+            RecordEntry("11", "result", null, "mcp__harness__conv_post", "Posted"),
+            RecordEntry("12", "call", null, "mcp__harness__status_update", """{"text":"Waiting on the replay depth","ticket":"$ticket"}"""),
+            RecordEntry("13", "result", null, "mcp__harness__status_update", "ok"),
+            RecordEntry("14", "call", null, "mcp__harness__rest_note", """{"category":"waiting","on":"D-14"}"""),
+            RecordEntry("15", "result", null, "mcp__harness__rest_note", "Recorded"),
+        )
+        return SessionRecord(id, if (id == "S-1") "done" else "waiting", if (id == "S-1") 1 else 3, entries.size, entries.size, gathered(entries), cost = "$1.20", ticket = ticket,
+            model = state.value.person(handle)?.model, began = if (id == "S-1") "yesterday" else "2 h ago",
+            arriving = if (id == "S-1") emptyList() else listOf(Arriving("n1", noticeOf("D-14 was answered: keep 50 events."), waiting = true)),
+            others = listOf(SessionRef("S-2", "S-2 · waiting · $ticket"), SessionRef("S-1", "S-1 · done · $ticket")))
+    }
 
     override fun activity(handle: String): Flow<List<LogEntry>> = flowOf(listOf(
         LogEntry("09:06", "", "Stopped: waiting on D-14 — Blocked until the replay depth is decided."),
@@ -91,8 +125,12 @@ class SampleCompany : Company {
         val efforts = Effort.entries.map { it.name.lowercase() }
         return Running("S-1".takeIf { person?.state != AgentState.Failed }, person?.account, person?.model, person?.effort?.name?.lowercase(),
             ACCOUNTS.map { account -> AccountOptions(account.name, account.maker, account.fullest?.used,
-                MODELS.filter { it.maker == account.maker }.map { ModelOption(it.name, it.name, "", it.old && it.name != person?.model, efforts, "medium") }) })
+                MODELS.filter { it.maker == account.maker }.map { ModelOption(it.name, it.name, "", it.old && it.name != person?.model, efforts, "medium") }) },
+            queued = "Moves to Opus 5.5 from its next turn.".takeIf { handle in queuedFor })
     }
+
+    /** Those with a change of model waiting for their next turn. */
+    private val queuedFor = mutableSetOf("steve")
 
     override suspend fun runOn(handle: String, from: Running, account: String, model: String, effort: String?, handover: Boolean) {
         state.update { now -> now.copy(people = now.people.map { p ->
@@ -100,7 +138,7 @@ class SampleCompany : Company {
         }) }
     }
 
-    override suspend fun cancelQueued(handle: String) {}
+    override suspend fun cancelQueued(handle: String) { queuedFor -= handle }
 
     override suspend fun ticket(id: String): TicketDetail? = state.value.tickets.firstOrNull { it.id == id }?.let(::detailOf)
 
@@ -111,8 +149,29 @@ class SampleCompany : Company {
             "| Part | Holds |\n|---|---|\n| core | model, session |\n| app | screens |").joinToString("\n\n"))
     }
 
-    override suspend fun post(address: Address, text: String) {
-        conversations.update { all -> all + (address.key to all[address.key].orEmpty() + Message(nextMessage++, me.handle, "now", text)) }
+    /** The sample keeps no pictures; each is named in the post, as a company names one it could not show. */
+    override suspend fun post(address: Address, text: String, pictures: List<Picture>) {
+        val said = (listOf(text).filter { it.isNotEmpty() } + pictures.map { "(picture: ${it.name})" }).joinToString("\n\n")
+        conversations.update { all -> all + (address.whole.key to all[address.whole.key].orEmpty() + Message(nextMessage++, me.handle, "now", said)) }
+    }
+
+    override suspend fun retire(handle: String) {
+        val person = state.value.people.firstOrNull { it.handle == handle } ?: return
+        if (person.tickets.isNotEmpty()) throw IllegalStateException("@$handle still holds ${person.tickets.joinToString(", ")}. Reassign or finish it first.")
+        // Those who reported to them report to whoever they reported to.
+        state.update { now -> now.copy(people = now.people.filter { it.handle != handle }.map { if (it.reportsTo == handle) it.copy(reportsTo = person.reportsTo) else it },
+            retired = listOf(person.copy(state = AgentState.Retired, reportsTo = null, doing = "Retired by a person just now", unread = 0, warmth = null)) + now.retired) }
+    }
+
+    override suspend fun restore(handle: String) {
+        val person = state.value.retired.firstOrNull { it.handle == handle } ?: return
+        state.update { now -> now.copy(retired = now.retired - person, people = now.people + person.copy(state = AgentState.Stopped, reportsTo = "morgan", doing = "Stopped: nothing assigned")) }
+    }
+
+    override suspend fun remove(handle: String): List<String> {
+        if (state.value.retired.none { it.handle == handle }) retire(handle)
+        state.update { now -> now.copy(retired = now.retired.filter { it.handle != handle }) }
+        return emptyList()
     }
 
     override suspend fun answer(decision: String, choice: Int, note: String) {
@@ -207,10 +266,14 @@ private fun tickets(): List<TicketSummary> {
     )
 }
 
+/** The sample's chat with someone of another company. */
+private const val PEER = "chat/C-95"
+
 private val CHATS = listOf(
     Chat("C-88", "Release planning", listOf("manu", "morgan", "riley", "steve"), "Morgan: Friday still looks right if the stream lands.", 3),
     Chat("C-91", "Client redesign", listOf("manu", "steve", "sasha"), "Sasha: The rail feels right at this width."),
     Chat("C-93", "Flaky browser test", listOf("ada", "quinn", "steve"), "Quinn: Passes alone, fails under load."),
+    Chat("C-95", "@manu ↔ @design:alex", listOf("manu", "design:alex"), "Alex: Our T-12 has the new marks.", peer = true),
 )
 
 private val ARTICLES = listOf(
@@ -260,7 +323,8 @@ private val CONVERSATIONS: Map<String, List<Message>> = mapOf(
         Message(14, "morgan", "09:31", "Friday still looks right if the stream lands."),
     ),
     "chat/C-91" to listOf(Message(15, "steve", "yesterday", "The rail is 44 wide now."), Message(16, "sasha", "yesterday", "The rail feels right at this width.")),
-    "chat/C-93" to listOf(Message(17, "ada", "2 days ago", "The sign-in test fails one run in ten."), Message(18, "quinn", "2 days ago", "Passes alone, fails under load.")),
+    "chat/C-93" to listOf(Message(17, "ada", "2 days ago", "The sign-in test fails one run in ten."), Message(18, "quinn", "2 days ago", "Passes alone, fails under load."), Message(19, "steve", "yesterday", "Riley said why in C-88:12.")),
+    PEER to listOf(Message(20, "manu", "yesterday", "Could you send the new marks?"), Message(21, "design:alex", "09:10", "Our T-12 has the new marks. Ask @sam if one is missing.", afar = true)),
 )
 
 /** A detail made the same way for every ticket; the few the sample talks about say more. */
@@ -294,5 +358,11 @@ private fun detailOf(t: TicketSummary): TicketDetail {
             LogEntry("2 days ago", "quinn", "Review round 1: changes requested.").takeIf { t.status == "review" },
             LogEntry("6 days ago", "morgan", "Created" + (t.assignee?.let { " and assigned to @$it." } ?: ".")),
         ),
+        parent = io.github.turkeyman.headcount.core.model.TicketLink("T-428", "Redesign the web client", "in progress").takeIf { t.id in setOf("T-431", "T-433", "T-437") },
+        subs = if (t.id == "T-428") listOf("T-431" to "review", "T-433" to "open", "T-437" to "open").map { (id, status) ->
+            io.github.turkeyman.headcount.core.model.TicketLink(id, mapOf("T-431" to "Sign in from a separately hosted client", "T-433" to "Narrow layout for phones", "T-437" to "Cost view by project").getValue(id), status) } else emptyList(),
+        review = io.github.turkeyman.headcount.core.model.ReviewRound(2, "quinn", "changes", "1 h ago", "The fix is right. The revised head has no CI run.",
+            listOf("high · the pull request: Supply CI evidence for the revised head."), listOf("minimal-pr: The fewest patches that capture the distinct movements.", "clear-text: Each message states the movement, then explains it plainly."))
+            .takeIf { t.status == "review" },
     )
 }

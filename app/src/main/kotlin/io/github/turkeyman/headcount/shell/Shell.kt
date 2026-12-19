@@ -15,6 +15,8 @@
 // What waits on the person is in sight from every list, and what is open is one tap away from everywhere.
 package io.github.turkeyman.headcount.shell
 
+import io.github.turkeyman.headcount.ui.Callout
+import io.github.turkeyman.headcount.core.model.Tone
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -67,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.serve.CompanyEntry
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.Snapshot
 import io.github.turkeyman.headcount.Mode
@@ -100,10 +103,10 @@ private enum class Over { None, Search, Limits, Views, Settings }
 
 /**
  * The app once a company is open. [theme] and [onTheme] are the colour scheme choice ("system", "slate", "midnight");
- * [onLeave] signs out, or leaves the sample company.
+ * [others] are the other companies the person may open and [onSwitch] goes to one. [onLeave] leaves the company.
  */
 @Composable
-fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (String) -> Unit, onLeave: () -> Unit) {
+fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (String) -> Unit, others: List<CompanyEntry>, onSwitch: (CompanyEntry) -> Unit, onSignInAgain: () -> Unit, failed: String? = null, onLeave: () -> Unit) {
     val now by company.snapshot.collectAsStateWithLifecycle()
     var over by rememberSaveable { mutableStateOf(Over.None) }
     val showing = workspace.showing
@@ -114,7 +117,7 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
     }
 
     Box(Modifier.fillMaxSize().background(Hc.colors.panel)) {
-        if (showing == null) Navigator(company, now, workspace, onSearch = { over = Over.Search }, onLimits = { over = Over.Limits }, onSettings = { over = Over.Settings })
+        if (showing == null) Navigator(company, now, workspace, failed, onSearch = { over = Over.Search }, onLimits = { over = Over.Limits }, onSettings = { over = Over.Settings })
         else ViewScreen(company, now, showing, workspace, onViews = { over = Over.Views })
 
         when (over) {
@@ -122,13 +125,13 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
             Over.Search -> Search(now, company.me.handle, onDismiss = { over = Over.None }) { over = Over.None; workspace.show(it) }
             Over.Limits -> Sheet("Usage limits", { over = Over.None }) { LimitsDetail(now) }
             Over.Views -> Sheet("Open", { over = Over.None }) { OpenViews(now, workspace) { over = Over.None } }
-            Over.Settings -> Sheet("Settings", { over = Over.None }) { Settings(company, theme, onTheme) { over = Over.None; onLeave() } }
+            Over.Settings -> Sheet("Settings", { over = Over.None }) { Settings(company, theme, onTheme, others, { over = Over.None; onSwitch(it) }, { over = Over.None; onSignInAgain() }) { over = Over.None; onLeave() } }
         }
     }
 }
 
 @Composable
-private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, onSearch: () -> Unit, onLimits: () -> Unit, onSettings: () -> Unit) {
+private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, failed: String?, onSearch: () -> Unit, onLimits: () -> Unit, onSettings: () -> Unit) {
     val c = Hc.colors
     val mode = workspace.mode
     Column(Modifier.fillMaxSize()) {
@@ -137,7 +140,10 @@ private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, onS
             Box(Modifier.tap(label = "Settings", onTap = onSettings)) { Mark(company.name.take(1)) }
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 T(mode.title.uppercase(), Modifier.semantics { heading() }, Hc.type.title)
-                T(company.name + if (company.isSample) " · sample, nothing is saved" else "", style = Hc.type.tiny, color = c.ink3)
+                val trouble by company.trouble.collectAsStateWithLifecycle()
+                // What was asked of the app and did not happen, such as going to another company, is said here in place of the name.
+                val wrong = failed ?: trouble
+                T(wrong ?: (company.name + if (company.isSample) " · sample, nothing is saved" else ""), style = Hc.type.tiny, color = if (wrong == null) c.ink3 else c.failed)
             }
             IconButton("search", "Search or jump to", onTap = onSearch)
             IconButton("settings", "Settings", onTap = onSettings)
@@ -271,7 +277,7 @@ private fun OpenViews(now: Snapshot, workspace: Workspace, onDone: () -> Unit) {
 }
 
 @Composable
-private fun Settings(company: Company, theme: String, onTheme: (String) -> Unit, onLeave: () -> Unit) {
+private fun Settings(company: Company, theme: String, onTheme: (String) -> Unit, others: List<CompanyEntry>, onSwitch: (CompanyEntry) -> Unit, onSignInAgain: () -> Unit, onLeave: () -> Unit) {
     val c = Hc.colors
     Column(Modifier.verticalScroll(rememberScrollState())) {
         SectionTitle("Company")
@@ -279,9 +285,19 @@ private fun Settings(company: Company, theme: String, onTheme: (String) -> Unit,
             T(company.name, style = Hc.type.strong)
             T(if (company.isSample) "A made-up company. Nothing here is real or saved." else "Signed in as @${company.me.handle}", style = Hc.type.small, color = c.ink2, lines = 2)
         }
+        // Another company is one tap away; what was open in this one is left behind with it.
+        if (others.isNotEmpty()) Column(Modifier.padding(start = Dim.pad, end = Dim.pad, top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (other in others) Button("Switch to ${other.name}", Modifier.fillMaxWidth()) { onSwitch(other) }
+        }
         SectionTitle("Appearance")
         Segments(listOf(Choice("system", "As the phone"), Choice("slate", "Slate"), Choice("midnight", "Midnight")), theme, onChoose = onTheme)
-        Box(Modifier.padding(Dim.pad)) { Button(if (company.isSample) "Leave the sample company" else "Sign out", Modifier.fillMaxWidth(), onTap = onLeave) }
+        // Where the company cannot be read, signing in afresh is offered: a Serve stays silent to a sign-in it has forgotten.
+        val trouble by company.trouble.collectAsStateWithLifecycle()
+        if (!company.isSample) Column(Modifier.padding(start = Dim.pad, end = Dim.pad, top = Dim.pad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            trouble?.let { Callout(Tone.Failed) { T(it, lines = 4) } }
+            Button("Sign in again", Modifier.fillMaxWidth(), primary = trouble != null, onTap = onSignInAgain)
+        }
+        Box(Modifier.padding(Dim.pad)) { Button(if (company.isSample) "Leave the sample company" else "Leave this company", Modifier.fillMaxWidth(), onTap = onLeave) }
     }
 }
 

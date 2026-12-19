@@ -1,0 +1,140 @@
+package io.github.turkeyman.headcount.core.model
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+// What one step of a session was, said so it can be read: a command run in a shell, a file read or written, an
+// action taken in Headcount, a message sent to someone, a note of where the work stands or of why it stopped, or
+// some other tool.
+
+/** One named value a step was given. */
+data class StepField(val name: String, val value: String)
+
+/** What a step was. [group] is the short word a run of such steps is counted under. */
+sealed interface StepIs {
+    val group: String
+
+    /** A command; [label] is what the agent said it was for, if it did. */
+    data class Shell(val label: String, val command: String) : StepIs { override val group get() = "shell" }
+    /** A file read, written or edited; [patch] is the change where the step carried one. */
+    data class File(val label: String, val paths: List<String>, val patch: String = "") : StepIs { override val group get() = label }
+    /** An action in Headcount: [icon] names its family, [subject] what it is about, [gist] its first words. */
+    data class Headcount(val icon: String, val label: String, val subject: String, val gist: String, val fields: List<StepField>) : StepIs { override val group get() = "Headcount" }
+    /** Words sent to someone, to be shown as said. */
+    data class Said(val to: String, val text: String) : StepIs { override val group get() = "message" }
+    /** The note left on stopping: why in a word, and what it says. */
+    data class Rest(val why: String, val text: String) : StepIs { override val group get() = "rest" }
+    /** A line on where the work stands; [why] is the ticket it is about. */
+    data class Status(val why: String, val text: String) : StepIs { override val group get() = "status" }
+    /** A script one program writes to run several actions at once; the actions it ran follow it as steps of their own. */
+    data class Script(val code: String) : StepIs { override val group get() = "script" }
+    /** Anything else. [fields] is null where what it was given is not a set of named values. */
+    data class Tool(override val group: String, val label: String, val gist: String, val fields: List<StepField>?) : StepIs
+}
+
+private val HEADCOUNT = Regex("^(?:mcp__)?(?:harness|headcount)(?:__\\.|__|\\.)(.+)$")
+// A name with none of that in front is still Headcount's when it starts as its actions do.
+private val BARE = Regex("^(?:ticket|item|review|land|conv|broadcast|ask|decision|inbox|kb|context|vault|pr|forge|worktree|staff|session|sessions|position|seat|project|status|rest|subscribe|unsubscribe|subscriptions|whoami|who_knows|org_chart|search|escalate|handover|record|events|link|milestone|expertise|tags|template|account)(?:_[a-z_]+)?$")
+private val SHELL = Regex("^(?:bash|powershell|pwsh|shell|shell_command|local_shell|exec_command|container\\.exec|functions\\.(?:shell|exec_command))$", RegexOption.IGNORE_CASE)
+private val FILE = mapOf("read" to "Read", "write" to "Write", "edit" to "Edit", "multiedit" to "Edit", "notebookedit" to "Edit", "view" to "Read", "read_file" to "Read", "write_file" to "Write", "replace" to "Edit")
+
+private val NOUN = mapOf("ticket" to "ticket", "item" to "ticket item", "review" to "review", "land" to "landing", "conv" to "chat", "kb" to "article", "context" to "memory", "vault" to "vault item",
+    "pr" to "pull request", "forge" to "GitHub", "worktree" to "worktree", "staff" to "worker", "session" to "session", "sessions" to "sessions", "position" to "role", "seat" to "seat",
+    "project" to "project", "decision" to "decision", "record" to "record", "events" to "events", "link" to "link", "milestone" to "milestone", "expertise" to "expertise", "tags" to "tags",
+    "template" to "template", "account" to "account")
+private val VERB = mapOf("get" to "Read", "read" to "Read", "list" to "List", "view" to "Look at", "update" to "Update", "set" to "Set", "create" to "Create", "define" to "Define", "post" to "Post in",
+    "open" to "Open", "write" to "Write", "add" to "Add", "remove" to "Remove", "delete" to "Delete", "push" to "Push", "fetch" to "Fetch", "status" to "Check", "request" to "Request",
+    "submit" to "Submit", "merge" to "Merge", "comment" to "Comment on", "comments" to "Read comments on", "store" to "Store", "search" to "Search", "archive" to "Archive",
+    "history" to "Read history of", "note" to "Note on", "sign" to "Sign off", "answer" to "Answer", "withdraw" to "Withdraw", "revise" to "Revise", "conclude" to "Conclude",
+    "invite" to "Invite to", "edit" to "Edit", "assign" to "Assign", "hire" to "Hire", "retire" to "Retire", "restore" to "Restore", "pause" to "Pause", "end" to "End", "switch" to "Switch",
+    "summary" to "Summarise", "recent" to "Read recent", "query" to "Query", "rebase" to "Rebase", "resolve" to "Resolve", "close" to "Close", "give" to "Give", "clone" to "Clone")
+private val SAID = mapOf("whoami" to "Read own seat", "who_knows" to "Ask who knows", "org_chart" to "Read the org chart", "search" to "Search", "inbox" to "Read inbox", "escalate" to "Escalate",
+    "subscribe" to "Follow", "unsubscribe" to "Stop following", "subscriptions" to "List what is followed", "status_update" to "Set status", "rest_note" to "Rest",
+    "ask_decision" to "Ask for a decision", "ask_assistance" to "Ask for help", "broadcast_notice" to "Announce", "broadcast_wake" to "Wake", "ticket_sign_off" to "Sign off ticket",
+    "forge_op_status" to "Check GitHub operation", "pr_thread_resolve" to "Resolve pull request thread", "project_status" to "Read project status", "knowledge_query" to "Query knowledge",
+    "forge_issues" to "List GitHub issues")
+// Which family an action belongs to, for its mark.
+private val FAMILY = listOf(Regex("^(?:ticket|item|review|land|milestone)") to "tickets", Regex("^(?:decision|ask_decision)") to "decision", Regex("^(?:conv|broadcast|ask|inbox|escalate)") to "chats",
+    Regex("^(?:pr|forge|worktree)") to "pull", Regex("^(?:kb|context|vault|search|who_knows|knowledge|record|tags)") to "knowledge",
+    Regex("^(?:staff|session|sessions|whoami|org_chart|position|seat|handover|expertise)") to "team")
+// The argument that names what an action is about, in the order they are looked for.
+private val ABOUT = listOf("ticket", "conversation", "pr", "review", "decision", "article", "slug", "handle", "to", "name", "key", "operation", "query", "q")
+// Actions whose point is words for someone else: these are shown as said, not as steps.
+private val SPOKEN = mapOf("conv_post" to listOf("conversation"), "conv_open" to listOf("members", "title"), "broadcast_notice" to listOf("to", "position"), "ask_decision" to listOf("to", "of"),
+    "ask_assistance" to listOf("to", "of"), "escalate" to listOf("to"))
+private val WORDS = listOf("message", "text", "body", "question", "request", "summary")
+private val PLAIN_HANDLE = Regex("^[a-z0-9][a-z0-9_-]*$")
+private val PULL = Regex("/pull/(\\d+)")
+private val PATCHED = Regex("^\\*\\*\\* (?:Add|Update|Delete) File: (.+)$", RegexOption.MULTILINE)
+private val MCP = Regex("^mcp__(.+?)__(.+)$")
+
+private fun parsed(input: String): JsonObject? = try { Json.parseToJsonElement(input) as? JsonObject } catch (_: Exception) { null }
+private fun firstLine(text: String): String = text.trim().lineSequence().firstOrNull().orEmpty()
+private fun JsonElement?.present(): Boolean = this != null && this !is JsonNull && !(this is JsonPrimitive && this.isString && this.content.isEmpty())
+private fun JsonElement.words(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
+private fun about(value: JsonElement): String = when (value) { is JsonArray -> value.joinToString(", ") { about(it) }; is JsonPrimitive -> value.content; else -> value.toString() }
+private fun shown(value: JsonElement): String = value.words() ?: value.toString()
+
+private fun headcount(action: String, args: JsonObject?): StepIs.Headcount {
+    val words = action.split("_")
+    val rest = words.drop(1)
+    val verb = VERB[rest.lastOrNull()] ?: VERB[rest.firstOrNull()]
+    val noun = NOUN[words[0]]
+    val label = SAID[action] ?: if (noun != null && verb != null) "$verb " + (listOf(noun) + rest.dropLast(1).filter { it !in VERB }).joinToString(" ")
+        else action.replace('_', ' ').replaceFirstChar(Char::uppercase)
+    val key = args?.let { given -> ABOUT.firstOrNull { given[it].present() } }
+    val named = key?.let { args[it] }
+    val subject = when {
+        named == null -> ""
+        key == "pr" && PULL.containsMatchIn(about(named)) -> "#" + PULL.find(about(named))!!.groupValues[1]
+        key == "article" || key == "slug" -> about(named).let { if (it.startsWith("kb:")) it else "kb:$it" }
+        (key == "handle" || key == "to") && PLAIN_HANDLE.matches(about(named)) -> "@" + about(named)
+        else -> about(named)
+    }
+    val others = args?.entries.orEmpty().filter { (name, value) -> name != key && value.present() }
+    return StepIs.Headcount(FAMILY.firstOrNull { it.first.containsMatchIn(action) }?.second ?: "settings", label, subject,
+        firstLine(others.firstNotNullOfOrNull { it.value.words() }.orEmpty()), others.map { StepField(it.key, shown(it.value)) })
+}
+
+/** Describes a step by the name of what was called and what it was given. */
+fun stepOf(name: String, input: String): StepIs {
+    val args = parsed(input)
+    // One program runs its actions from a script it writes; the script is code, not arguments.
+    if (name == "exec" && args == null) return StepIs.Script(input)
+    val known = HEADCOUNT.find(name)?.groupValues?.get(1) ?: name.takeIf { BARE.matches(it) }
+    if (known != null) {
+        val text = args?.get("text")?.words()
+        if (known == "status_update" && text != null) return StepIs.Status(args["ticket"]?.takeIf { it.present() }?.let(::about).orEmpty(), text)
+        if (known == "rest_note" && args != null) return StepIs.Rest(
+            listOf(args["category"]?.let(::about).orEmpty().replace('-', ' '), args["on"]?.takeIf { it.present() }?.let { "on " + about(it) }.orEmpty()).filter { it.isNotEmpty() }.joinToString(" "),
+            args["reason"]?.takeIf { it.present() }?.let(::about).orEmpty())
+        val spoken = SPOKEN[known]
+        val words = if (args != null && spoken != null) WORDS.firstNotNullOfOrNull { key -> args[key]?.words()?.takeIf { it.isNotBlank() } } else null
+        if (words != null) return StepIs.Said(spoken!!.firstNotNullOfOrNull { key -> args!![key]?.takeIf { it.present() } }?.let(::about)?.ifEmpty { null } ?: "everyone", words)
+        return headcount(known, args)
+    }
+    if (SHELL.matches(name)) {
+        val given = if (args != null) args["command"] ?: args["cmd"] ?: args["script"] else null
+        val parts = (given as? JsonArray)?.map(::about)
+        // A program asked to run one line of a shell gives the shell, a switch, then the line.
+        val command = if (parts != null) (if (parts.size >= 3 && parts[parts.size - 2].startsWith("-")) parts.last() else parts.joinToString(" ")) else if (args != null) given?.let(::about).orEmpty() else input
+        return StepIs.Shell(args?.get("description")?.words().orEmpty(), command.trim())
+    }
+    val file = FILE[name.lowercase().removePrefix("functions.")]
+    if (file != null) {
+        val path = if (args != null) (args["file_path"] ?: args["path"] ?: args["notebook_path"] ?: args["filename"])?.words() else input.trim().takeIf { Regex("^\\S+$").matches(it) }
+        if (!path.isNullOrEmpty()) return StepIs.File(file, listOf(path))
+    }
+    if (name.endsWith("apply_patch")) {
+        val text = if (args != null) (args["input"] ?: args["patch"])?.let(::about).orEmpty() else input
+        val paths = PATCHED.findAll(text).map { it.groupValues[1].trim() }.toList()
+        if (paths.isNotEmpty()) return StepIs.File("Edit", paths, text)
+    }
+    val tool = MCP.find(name)
+    return StepIs.Tool(tool?.groupValues?.get(2) ?: name, if (tool != null) "${tool.groupValues[2].replace('_', ' ')} · ${tool.groupValues[1].replace('_', ' ')}" else name,
+        firstLine(if (args != null) args.values.firstNotNullOfOrNull { it.words() } ?: input else input), args?.entries?.map { StepField(it.key, shown(it.value)) })
+}

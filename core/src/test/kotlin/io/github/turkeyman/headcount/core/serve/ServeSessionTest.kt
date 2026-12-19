@@ -58,6 +58,23 @@ class ServeSessionTest {
         assertTrue(session().signedIn)
     }
 
+    @Test fun `asking to be remembered where no one is still signs in, for this run only, and a sign-in can be let go of unasked`() = runBlocking {
+        server.enqueue(ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}"""))
+        val session = session()
+        session.signIn("manu", "secret", remember = true)
+        assertTrue(server.takeRequest().body.readUtf8().contains(""""remember":true"""))
+        assertEquals(listOf(true, false), listOf(session.signedIn, session.isRemembered))
+        assertNull(store.load(origin))
+        // Letting go asks nothing of Serve, which may be silent, and does not count as Serve ending the session.
+        session.forget()
+        assertEquals(listOf(false, 0, 1), listOf(session.signedIn, signedOut, server.requestCount))
+    }
+    @Test fun `an empty not-found of no kind is no answer, and one that says so in words is an answer`() {
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertThrows(ServeUnavailable::class.java) { runBlocking { session().signIn("manu", "secret", false) } }
+        server.enqueue(MockResponse().setResponseCode(404).setHeader("Content-Type", "application/json").setBody("""{"error":"Not found"}"""))
+        assertEquals(404, runBlocking { session().call("/api/ticket/T-9") }.status)
+    }
     @Test fun `a throttled sign-in says how long to wait`() {
         server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "30").setBody("""{"error":"Too many attempts"}"""))
         val failure = assertThrows(SignInFailed::class.java) { runBlocking { session().signIn("manu", "wrong", false) } }

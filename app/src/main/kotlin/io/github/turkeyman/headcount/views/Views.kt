@@ -3,6 +3,21 @@
 // then sections, with history and raw detail last and folded.
 package io.github.turkeyman.headcount.views
 
+import io.github.turkeyman.headcount.ui.Find
+import io.github.turkeyman.headcount.ui.LocalFind
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.draw.rotate
+import io.github.turkeyman.headcount.core.model.TicketLink
+import io.github.turkeyman.headcount.core.model.Picture
+import io.github.turkeyman.headcount.core.model.Talk
+import io.github.turkeyman.headcount.core.model.Message
+import io.github.turkeyman.headcount.core.model.AgentState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -104,6 +119,8 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
     val c = Hc.colors
     val described = now.describe(address)
     val open: (Address) -> Unit = { workspace.show(it) }
+    // Looking for words in this view; null while the bar is put away.
+    var find by remember(address) { mutableStateOf<Find?>(null) }
     Column(Modifier.fillMaxSize().background(c.surface)) {
         Row(Modifier.fillMaxWidth().background(c.panel).windowInsetsPadding(WindowInsets.statusBars).height(Dim.bar), verticalAlignment = Alignment.CenterVertically) {
             IconButton("back", "Back") { workspace.back() }
@@ -113,6 +130,7 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
                 T(if (answered) address.id else if (described.kind == Address.Kind.Chat) described.title else described.short, Modifier.semantics { heading() }, Hc.type.strong)
                 (if (answered) "Answered" else described.subtitle)?.let { T(it, style = Hc.type.tiny, color = c.ink3) }
             }
+            IconButton("search", "Find in this view") { find = if (find == null) Find() else null }
             // The open views, with how many there are: the way to the others without going through the navigator.
             Row(Modifier.height(Dim.touch).tap(label = "Open views", onTap = onViews).padding(horizontal = 10.dp).semantics { contentDescription = "${workspace.open.size} open views" },
                 verticalAlignment = Alignment.CenterVertically) {
@@ -122,17 +140,44 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
             IconButton("close", "Close this view") { workspace.close(address) }
         }
         Line(strong = true)
-        Box(Modifier.weight(1f)) {
-            when (described.kind) {
-                Address.Kind.Chat -> ChatView(company, now, address, described.person, workspace, open)
-                Address.Kind.Ticket -> TicketView(company, address.id, open)
-                Address.Kind.Decision -> now.decisions.firstOrNull { it.id == address.id }?.let { DecisionView(company, now, it, open) }
-                Address.Kind.Article -> ArticleView(company, address.id, open)
-                Address.Kind.Pull -> PullView(now, address.id, open)
-                null -> Missing(address)
+        find?.let { FindBar(it) { find = null } }
+        CompositionLocalProvider(LocalFind provides find) {
+            Box(Modifier.weight(1f)) {
+                when (described.kind) {
+                    Address.Kind.Chat -> ChatView(company, now, address, described.person, workspace, open)
+                    Address.Kind.Ticket -> TicketView(company, address.id, open)
+                    Address.Kind.Decision -> now.decisions.firstOrNull { it.id == address.id }?.let { DecisionView(company, now, it, open) }
+                    Address.Kind.Article -> ArticleView(company, address.id, open)
+                    Address.Kind.Pull -> PullView(now, address.id, open)
+                    null -> Missing(address)
+                }
             }
         }
     }
+}
+
+/**
+ * The bar that looks for words in the view in use. Only what has been read into the view is searched: the latest
+ * posts of a chat, the last entries of a session and the earlier sessions already brought above it. Where the view
+ * can go from one find to the next, the bar counts them and steps through; elsewhere the words are only marked.
+ */
+@Composable
+private fun FindBar(find: Find, onClose: () -> Unit) {
+    val c = Hc.colors
+    val focus = remember { FocusRequester() }
+    BackHandler(onBack = onClose)
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Row(Modifier.fillMaxWidth().background(c.panel).padding(start = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Field(find.query, { find.query = it; find.at = 0 }, "", Modifier.weight(1f).focusRequester(focus), hint = "Find in this view", keyboard = KeyboardOptions(imeAction = ImeAction.Search))
+        val count = find.count
+        if (find.query.isNotBlank() && count != null) {
+            T(if (count == 0) "None" else "${Math.floorMod(find.at, count) + 1} of $count", Modifier.padding(start = 8.dp), Hc.type.mono, if (count == 0) c.failed else c.ink2)
+            IconButton("down", "Previous", if (count > 1) c.ink else c.ink3, Modifier.rotate(180f)) { if (count > 1) find.at-- }
+            IconButton("down", "Next", if (count > 1) c.ink else c.ink3) { if (count > 1) find.at++ }
+        }
+        IconButton("close", "Stop finding", onTap = onClose)
+    }
+    Line()
 }
 
 @Composable
@@ -152,32 +197,84 @@ private fun Missing(address: Address) {
 @Composable
 private fun ChatView(company: Company, now: Snapshot, address: Address, person: Person?, workspace: Workspace, open: (Address) -> Unit) {
     val c = Hc.colors
-    var face by rememberSaveable(address.key) { mutableStateOf("chat") }
-    val messages by remember(address) { company.messages(address) }.collectAsStateWithLifecycle(emptyList())
+    // Which face of a person was last read is kept with the workspace, so coming back finds the view as it was left.
+    val face = workspace.faces[address.key] ?: "chat"
+    val talk by remember(address) { company.talk(address) }.collectAsStateWithLifecycle(Talk())
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
-    LaunchedEffect(messages.size) { if (messages.isNotEmpty()) list.scrollToItem(messages.lastIndex) }
+    // What has been sent and not yet read back from the company stands in the chat at once, marked as on its way.
+    // Each is kept with the newest post there was when it was sent: it has arrived once a post of the reader's own follows that.
+    var sending by remember(address) { mutableStateOf(emptyList<Pair<Message, Long>>()) }
+    var pictures by remember(address) { mutableStateOf(emptyList<Picked>()) }
+    var refusedPost by remember(address) { mutableStateOf<String?>(null) }
+    // Posts read from further back, to show one a link named; they stand before the latest with a line between.
+    var back by remember(address) { mutableStateOf(emptyList<Message>()) }
+    var pointed by rememberSaveable(address.key) { mutableStateOf<String?>(null) }
+    var missing by remember(address) { mutableStateOf<String?>(null) }
+    val latest = talk.messages
+    val older = back.filter { old -> latest.none { it.id == old.id } }
+    val gap = older.isNotEmpty() && older.size == back.size
+    val arrived = sending.firstOrNull()?.let { (_, since) -> latest.count { it.from == company.me.handle && it.id > since } } ?: 0
+    val messages = older + latest + sending.drop(arrived).map { it.first }
+    // What has arrived is let go of, and what is still on its way is counted from where the chat now stands.
+    LaunchedEffect(arrived) { if (arrived > 0) sending = sending.drop(arrived).map { it.first to (latest.lastOrNull()?.id ?: 0L) } }
+    LaunchedEffect(latest.size, sending.size) { if (messages.isNotEmpty() && workspace.pointed[address.key] == null && pointed == null) list.scrollToItem(messages.size + 2) }
+    // The posts that hold the words being looked for; the one gone to is outlined and brought into sight.
+    val find = LocalFind.current
+    val hits = remember(messages, find?.query) { find?.query?.takeIf { it.isNotBlank() }?.let { q -> messages.indices.filter { messages[it].text.contains(q, ignoreCase = true) } }.orEmpty() }
+    val foundAt = if (hits.isEmpty() || find == null || face != "chat") null else hits[Math.floorMod(find.at, hits.size)]
+    LaunchedEffect(find, hits.size, face) { find?.count = if (face == "chat") hits.size else find?.count }
+    LaunchedEffect(foundAt, find?.at) { if (foundAt != null) list.scrollToItem(foundAt + if (talk.peer) 1 else 0) }
+    // The post a link pointed at is marked and brought into sight, once the chat has been read.
+    val wanted = workspace.pointed[address.key]
+    LaunchedEffect(wanted, latest.isEmpty()) {
+        if (wanted == null || latest.isEmpty()) return@LaunchedEffect
+        workspace.pointed.remove(address.key); missing = null
+        var at = messages.indexOfFirst { it.id.toString() == wanted }
+        if (at < 0) try {
+            val read = company.talkAround(address, wanted)
+            if (read.none { it.id.toString() == wanted }) missing = "The post that link names is not in this chat."
+            else { back = read; at = read.filter { old -> latest.none { it.id == old.id } }.indexOfFirst { it.id.toString() == wanted }.let { if (it < 0) latest.indexOfFirst { m -> m.id.toString() == wanted } else it } }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { missing = "The post that link names could not be read: " + (e.message ?: "no answer") }
+        if (at >= 0) { pointed = wanted; list.scrollToItem(at) }
+    }
 
+    // One who has retired runs on nothing and takes nothing in: its chat and sessions are there to read.
+    val retiredNote = person?.takeIf { it.state == AgentState.Retired }?.let { "${it.name} has retired. Bring it back to write to it." }
     var choosing by rememberSaveable(address.key) { mutableStateOf(false) }
+    var standing by rememberSaveable(address.key) { mutableStateOf(false) }
     // Every image attached in this conversation, in order, for the viewer to turn through.
     var viewing by rememberSaveable(address.key) { mutableStateOf<String?>(null) }
-    val images = remember(messages) { messages.flatMap { parseMarkdown(it.text).filterIsInstance<Block.Image>() }.map { Viewed(it.id, it.name) }.distinctBy { it.id } }
+    val images = remember(latest) { latest.filter { !it.afar }.flatMap { parseMarkdown(it.text).filterIsInstance<Block.Image>() }.map { Viewed(it.id, it.name) }.distinctBy { it.id } }
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         if (person != null && person.kind == PersonKind.Agent) {
-            AgentHeader(now, person, open) { choosing = true }
+            // A change of model that waits for the agent's next turn is said in its heading, and withdrawn from there.
+            // It is read when the view opens, when the choice of model is put away, and after a withdrawal.
+            var asked by remember(address) { mutableStateOf(0) }
+            var withdrawing by remember(address) { mutableStateOf<String?>(null) }
+            val queued by produceState<String?>(null, person.handle, choosing, asked) {
+                if (!choosing) value = try { company.running(person.handle).queued } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            }
+            AgentHeader(now, person, open, queued, withdrawing, onWithdraw = {
+                withdrawing = ""
+                scope.launch {
+                    withdrawing = try { company.cancelQueued(person.handle); null } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { "Not withdrawn: " + (e.message ?: "no answer") }
+                    asked++
+                }
+            }, onMore = { standing = true }.takeIf { person.handle != company.me.handle }) { choosing = true }
             ActivityStrip(remember(address) { company.activity(person.handle) }, open)
-            Segments(listOf(Choice("chat", "Chat"), Choice("live", "Session"), Choice("context", "Context")), face) { face = it }
+            Segments(listOf(Choice("chat", "Chat"), Choice("live", "Session"), Choice("context", "Context")), face) { workspace.faces[address.key] = it }
             Line()
         }
         when (face) {
             "live" -> {
-                SessionFace(remember(address) { company.session(person!!.handle) }, open, Modifier.weight(1f))
+                SessionFace(company, person!!.handle, open, Modifier.weight(1f))
                 // What is written here is typed into the session itself, where a message would wait for the agent to read it.
                 var refused by remember { mutableStateOf<String?>(null) }
                 refused?.let { Box(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) { Callout(Tone.Failed) { T(it, lines = 4) } } }
-                Composer(draft = workspace.drafts["tell:" + address.key].orEmpty(), onDraft = { workspace.drafts["tell:" + address.key] = it }, hint = "Type into the session") { text ->
+                Composer(off = retiredNote, draft = workspace.drafts["tell:" + address.key].orEmpty(), onDraft = { workspace.drafts["tell:" + address.key] = it }, hint = "Type into the session") { text ->
                     workspace.drafts.remove("tell:" + address.key); refused = null
                     scope.launch { try { company.tell(person!!.handle, text) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { refused = "Not typed in: " + (e.message ?: "no answer") } }
                 }
@@ -185,30 +282,64 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
             "context" -> ContextFace(company, now, person!!, open, Modifier.weight(1f))
             else -> {
                 LazyColumn(Modifier.weight(1f), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)) {
+                    if (talk.peer) item(key = "peer") { T("A chat with another company. The people and tickets they name are theirs, so nothing in what they write is linked.", Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, c.ink3, lines = 3) }
                     if (messages.isEmpty()) item { T("No messages yet.", Modifier.padding(Dim.pad), color = c.ink3) }
-                    items(messages, key = { it.id }) { message ->
-                        val from = now.person(message.from)
+                    itemsIndexed(messages, key = { _, it -> it.id }) { index, message ->
+                        // Someone of another company is known by their whole name, the company first; no one here is looked up for it.
+                        val from = if (message.afar) Person(message.from, message.from.substringAfter(':').replaceFirstChar(Char::uppercase), "", PersonKind.Human, AgentState.Human, null) else now.person(message.from)
                         val mine = message.from == company.me.handle
-                        Row(Modifier.fillMaxWidth().background(if (mine) c.panel else c.surface).padding(horizontal = Dim.pad, vertical = 8.dp)) {
-                            if (from != null) Avatar(from, size = 26.dp)
-                            Column(Modifier.padding(start = 10.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    T(if (mine) "You" else from?.name ?: message.from, style = Hc.type.small.copy(fontWeight = FontWeight.Bold))
-                                    T(message.at, Modifier.padding(start = 8.dp), Hc.type.tiny, c.ink3)
+                        val onItsWay = message.id < 0
+                        Column {
+                            Row(Modifier.fillMaxWidth().alpha(if (onItsWay) 0.55f else 1f).background(if (mine) c.panel else c.surface)
+                                .then(if (message.id.toString() == pointed || index == foundAt) Modifier.border(2.dp, c.accent) else Modifier).padding(horizontal = Dim.pad, vertical = 8.dp)) {
+                                if (from != null) Avatar(from, size = 26.dp)
+                                Column(Modifier.padding(start = 10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        T(if (mine) "You" else if (message.afar) "@" + message.from else from?.name ?: message.from, style = Hc.type.small.copy(fontWeight = FontWeight.Bold))
+                                        T(if (onItsWay) "on its way" else message.at, Modifier.padding(start = 8.dp), Hc.type.tiny, c.ink3)
+                                    }
+                                    if (message.afar) Markdown(message.text, open, Modifier.padding(top = 2.dp), linked = false)
+                                    else Markdown(message.text, open, Modifier.padding(top = 2.dp), image = company::image, onImage = { viewing = it })
                                 }
-                                Markdown(message.text, open, Modifier.padding(top = 2.dp), image = company::image, onImage = { viewing = it })
                             }
+                            if (gap && index == older.lastIndex) T("Posts between these and the latest are not shown.", Modifier.fillMaxWidth().padding(horizontal = Dim.pad, vertical = 10.dp), Hc.type.small, c.ink3, lines = 2)
                         }
                     }
+                    // What was last sent to another company is said to be on its way, or not to have arrived, until it has.
+                    if (talk.delivery == "queued" || talk.delivery == "failed") item(key = "delivery") {
+                        T(if (talk.delivery == "queued") "Your last message is on its way to their company." else "Your last message has not reached their company yet. Serve keeps trying; there is no need to send it again.",
+                            Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, if (talk.delivery == "failed") c.failed else c.ink3, lines = 3)
+                    }
+                    missing?.let { why -> item(key = "missing") { T(why, Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, c.ink3, lines = 3) } }
                 }
-                Composer(draft = workspace.drafts[address.key].orEmpty(), onDraft = { workspace.drafts[address.key] = it }, hint = "Message " + (person?.name ?: "the group")) { text ->
-                    workspace.drafts.remove(address.key)
-                    scope.launch { company.post(address, text) }
+                refusedPost?.let { Box(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) { Callout(Tone.Failed) { T(it, lines = 4) } } }
+                // Pictures chosen wait in a tray until sent. Another company is sent words only.
+                val pick = rememberPicturePicker(Picture.MOST - pictures.size) { picked, why -> pictures = (pictures + picked).take(Picture.MOST); refusedPost = why }
+                PictureTray(pictures) { pictures = pictures - it }
+                Composer(off = retiredNote, draft = workspace.drafts[address.key].orEmpty(), onDraft = { workspace.drafts[address.key] = it }, hint = "Message " + (person?.name ?: if (talk.peer) "their company" else "the group"),
+                    onAttach = pick.takeIf { !talk.peer && pictures.size < Picture.MOST }, withPictures = pictures.isNotEmpty()) { text ->
+                    // The message stands in the chat at once and the field clears. If the company refuses it, it is taken
+                    // out and the words and pictures go back to be sent again.
+                    val going = pictures
+                    val sent = Message(-System.nanoTime(), company.me.handle, "", (listOf(text).filter { it.isNotEmpty() } + going.map { "(picture: ${it.picture.name})" }).joinToString("\n\n")) to (latest.lastOrNull()?.id ?: 0L)
+                    workspace.drafts.remove(address.key); refusedPost = null; pointed = null; pictures = emptyList()
+                    sending = sending + sent
+                    scope.launch {
+                        try { company.post(address, text, going.map { it.picture }) }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) {
+                            sending = sending - sent
+                            if (workspace.drafts[address.key].isNullOrEmpty()) workspace.drafts[address.key] = text
+                            if (pictures.isEmpty()) pictures = going
+                            refusedPost = "Not sent: " + (e.message ?: "no answer")
+                        }
+                    }
                 }
             }
         }
     }
     viewing?.let { id -> if (images.isNotEmpty()) ImageViewer(images, id, company::image) { viewing = null } }
+    if (standing && person != null) Sheet(person.name, { standing = false }) { Standing(company, person) { gone -> standing = false; if (gone) workspace.close(address) } }
     if (choosing && person != null) Sheet("Model for ${person.name}", { choosing = false }) { ModelPicker(company, person) { choosing = false } }
     }
 }
@@ -244,19 +375,29 @@ private fun ActivityStrip(source: Flow<List<LogEntry>>, open: (Address) -> Unit)
 }
 
 @Composable
-private fun AgentHeader(now: Snapshot, person: Person, open: (Address) -> Unit, onRunsOn: () -> Unit) {
+private fun AgentHeader(now: Snapshot, person: Person, open: (Address) -> Unit, queued: String?, withdrawing: String?, onWithdraw: () -> Unit, onMore: (() -> Unit)?, onRunsOn: () -> Unit) {
     val c = Hc.colors
     val runs = now.runsOn(person)
     Column(Modifier.fillMaxWidth().background(c.panel).padding(horizontal = Dim.pad, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill(person.state.words, person.state.tone)
             // What it runs on is a button: it opens the choice of model, account and effort.
-            Row(Modifier.weight(1f).heightIn(min = Dim.touch).tap(label = "Change what ${person.name} runs on", onTap = onRunsOn), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.weight(1f).heightIn(min = Dim.touch).tap(label = "Change what ${person.name} runs on", enabled = person.state != AgentState.Retired, onTap = onRunsOn), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (runs != null) ModelBadge(runs, working = person.state == io.github.turkeyman.headcount.core.model.AgentState.Working, size = 20.dp)
                 T(if (runs != null) listOfNotNull(runs.name, runs.effortName, runs.account).joinToString(" · ") else "Choose a model", Modifier.weight(1f), Hc.type.small, c.ink2)
                 Icon("down", c.ink3, size = 16.dp)
             }
+            // Its standing in the company: retiring it, bringing it back, deleting it.
+            if (onMore != null) IconButton("more", "More for ${person.name}", onTap = onMore)
         }
+        // [withdrawing] is "" while the withdrawal is on its way, and the reason when it was refused.
+        if (queued != null) Row(Modifier.fillMaxWidth().background(c.waitingSoft, Shape).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            T(queued, Modifier.weight(1f).padding(vertical = 8.dp), Hc.type.small, lines = 4)
+            Box(Modifier.heightIn(min = Dim.touch).tap(label = "Withdraw the change", enabled = withdrawing != "", onTap = onWithdraw).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                T(if (withdrawing == "") "Withdrawing…" else "Withdraw", style = Hc.type.small.copy(fontWeight = FontWeight.Bold), color = if (withdrawing == "") c.ink3 else c.accent)
+            }
+        }
+        if (!withdrawing.isNullOrEmpty()) T(withdrawing, style = Hc.type.small, color = c.failed, lines = 3)
         person.doing?.let { T(it, style = Hc.type.body, color = if (person.state.tone == Tone.None) c.ink else c.tone(person.state.tone), lines = 2) }
         val hand = person.tickets.map { it to Address.ticket(it) } + person.prs.map { "#$it" to Address.pull(it) }
         if (hand.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -278,10 +419,13 @@ private fun AgentHeader(now: Snapshot, person: Person, open: (Address) -> Unit, 
  * Enter; only the button sends. The draft belongs to the view and is kept when the view is left.
  */
 @Composable
-private fun Composer(draft: String, onDraft: (String) -> Unit, hint: String, onSend: (String) -> Unit) {
+private fun Composer(draft: String, onDraft: (String) -> Unit, hint: String, onAttach: (() -> Unit)? = null, withPictures: Boolean = false, off: String? = null, onSend: (String) -> Unit) {
     val c = Hc.colors
     Line(strong = true)
+    // Where nothing can be sent, the field gives way to the reason.
+    if (off != null) { T(off, Modifier.fillMaxWidth().background(c.panel).padding(Dim.pad), Hc.type.small, c.ink3, lines = 3); return }
     Row(Modifier.fillMaxWidth().background(c.panel).padding(8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (onAttach != null) IconButton("plus", "Add pictures", onTap = onAttach)
         BasicTextField(draft, onDraft, Modifier.weight(1f).semantics { contentDescription = hint }, textStyle = Hc.type.body.copy(color = c.ink), maxLines = 6, cursorBrush = SolidColor(c.accent),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             decorationBox = { inner ->
@@ -290,7 +434,7 @@ private fun Composer(draft: String, onDraft: (String) -> Unit, hint: String, onS
                     inner()
                 }
             })
-        val ready = draft.isNotBlank()
+        val ready = draft.isNotBlank() || withPictures
         Box(Modifier.size(Dim.touch).background(if (ready) c.accent else c.line, Shape).tap(enabled = ready) { onSend(draft.trim()) }.semantics { contentDescription = "Send" }, contentAlignment = Alignment.Center) {
             Icon("send", if (ready) c.accentInk else c.ink3, size = 22.dp)
         }
@@ -410,6 +554,31 @@ private fun TicketView(company: Company, id: String, open: (Address) -> Unit) {
                         item.outcome?.let { T(it, style = Hc.type.small, color = c.ink2, lines = 4) }
                     }
                 }
+            }
+        }
+        // The tickets it is tied to, each with its title and status, so the chain can be followed without opening them.
+        if (ticket.parent != null || ticket.subs.isNotEmpty()) Section("Tickets", startOpen = true, note = (ticket.subs.size + if (ticket.parent != null) 1 else 0).toString()) {
+            val row: @Composable (String, TicketLink) -> Unit = { what, one ->
+                Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap { open(Address.ticket(one.id)) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    T(what, Modifier.width(56.dp), Hc.type.tiny, c.ink3)
+                    T(one.id, style = Hc.type.mono.copy(fontWeight = FontWeight.Bold), color = c.accent)
+                    T(one.title, Modifier.weight(1f), Hc.type.small)
+                    Pill(one.status, statusTone(one.status))
+                }
+            }
+            ticket.parent?.let { row("Part of", it) }
+            for (sub in ticket.subs) row("Holds", sub)
+        }
+        ticket.review?.let { review ->
+            Section("Review", startOpen = review.verdict != "approved", note = "round ${review.round}") {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill(when (review.verdict) { "approved" -> "approved"; "changes" -> "changes asked"; else -> "with the reviewer" }, when (review.verdict) { "approved" -> Tone.Working; "changes" -> Tone.Failed; else -> Tone.Waiting })
+                    RefChip("@${review.reviewer}") { open(Address.chatWith(review.reviewer)) }
+                    T(review.at, style = Hc.type.small, color = c.ink3)
+                }
+                Markdown(review.note, open)
+                for (finding in review.findings) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { T("•", color = c.failed); RefText(finding, open, Modifier.weight(1f), Hc.type.small) }
+                if (review.criteria.isNotEmpty()) { T("EVERY ROUND CHECKS", Modifier.padding(top = 4.dp), Hc.type.heading, c.ink3); for (criterion in review.criteria) T(criterion, style = Hc.type.small, color = c.ink2, lines = 6) }
             }
         }
         ticket.result?.let { Section("Result", startOpen = true) { Markdown(it, open) } }

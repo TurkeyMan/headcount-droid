@@ -14,8 +14,15 @@ data class Snapshot(
     val pulls: List<Pull> = emptyList(),
     val accounts: List<Account> = emptyList(),
     val models: List<ModelInfo> = emptyList(),
+    /** Those who have retired, the latest first. They stand apart from the team and report to no one. */
+    val retired: List<Person> = emptyList(),
+    /** The reader's own handle. */
+    val me: String = "",
 ) {
-    fun person(handle: String): Person? = people.firstOrNull { it.handle == handle }
+    fun person(handle: String): Person? = people.firstOrNull { it.handle == handle } ?: retired.firstOrNull { it.handle == handle }
+
+    /** The person a chat between the reader and one other of this company is with; null for a group or a chat with another company. */
+    fun withWhom(chat: Chat): Person? = if (chat.peer || chat.members.size != 2 || me !in chat.members) null else chat.members.firstOrNull { it != me }?.let(::person)
 
     /** The people who report straight to [handle], in the order the company lists them. */
     fun reportsTo(handle: String): List<Person> = people.filter { it.reportsTo == handle }
@@ -47,7 +54,10 @@ data class Snapshot(
         when (address.kind) {
             Address.Kind.Chat -> {
                 address.handle?.let { handle -> person(handle)?.let { return Described(Address.Kind.Chat, it.name, it.name, it.role, it.unread, it) } }
-                chats.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Chat, it.title, it.title, "${it.members.size} people", it.unread) }
+                chats.firstOrNull { it.id == id }?.let {
+                    // A chat of two is the person's own view however it was reached, by their name or by the chat's number.
+                    withWhom(it)?.let { other -> return Described(Address.Kind.Chat, other.name, other.name, other.role, it.unread, other) }
+                    return Described(Address.Kind.Chat, it.title, it.title, if (it.peer) "With @${it.members.firstOrNull { m -> ':' in m } ?: "someone"}, of another company" else "${it.members.size} people", it.unread) }
             }
             Address.Kind.Ticket -> tickets.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Ticket, it.title, it.id, it.status) }
             Address.Kind.Pull -> pulls.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Pull, it.title, "#${it.id}", it.state) }

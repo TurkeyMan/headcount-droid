@@ -1,6 +1,6 @@
 # Headcount Android App
 
-The Android client for [Headcount Serve](https://github.com/TurkeyMan/headcount). It is a first scaffold: the phone design runs on a sample company, and sign-in to a real Serve works, but live company data is not yet shown.
+The Android client for [Headcount Serve](https://github.com/TurkeyMan/headcount). It is a first scaffold: the phone design runs on a sample company or on a company read from a real Serve.
 
 ## Run it
 
@@ -11,7 +11,7 @@ Open this folder in Android Studio and run the `app` configuration. From a shell
 ./gradlew :app:installDebug   # build and install on a connected device or emulator
 ```
 
-On the first screen, choose **Open the sample company**. Nothing in it is real or saved.
+On the first screen, choose **Open the sample company**, where nothing is real or saved, or enter a Serve's address, sign in and choose a company.
 
 ### A Serve on your computer
 
@@ -22,6 +22,14 @@ adb reverse tcp:4780 tcp:4780
 ```
 
 Then enter `localhost:4780`. Plain HTTP is accepted only for `localhost` and `127.0.0.1`, and only in debug builds. Any other Serve must be reached over HTTPS.
+
+### What a Serve company shows
+
+The team, what waits on you, your chats, open tickets and the knowledge base are read from Serve and asked for again every five seconds while the app is on screen; an open chat every three. When Serve stops answering, the last picture stays and the top bar says it is not current.
+
+- Opening a chat marks it read, because Serve records that when it sends the messages.
+- Serve gives no unread count per chat or person, so those show none. What is new is listed under Attention, from open decisions and unread notices.
+- Sending a message and answering a decision are sent once. If the reply is lost the app reports a failure although Serve may have taken the change.
 
 ## Layout
 
@@ -50,7 +58,7 @@ Colours, icons and names follow the web client's design tokens. Sizes differ: an
 
 ## Not built yet
 
-- Live data from a Serve in the screens: a `Company` built on `ServeClient`.
+- Live updates pushed from Serve in place of asking again, and a record of changes whose outcome is not known.
 - Pull request detail, and settings beyond appearance.
 - Marking things read, creating tickets and conversations, notifications.
 - A signed release build.

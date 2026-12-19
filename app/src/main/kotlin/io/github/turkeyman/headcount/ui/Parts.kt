@@ -1,6 +1,7 @@
 // Small parts drawn the same way everywhere: text, a person's mark, a reference to a thing, a state, a limit.
 package io.github.turkeyman.headcount.ui
 
+import androidx.compose.ui.text.AnnotatedString
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -77,7 +78,10 @@ val Shape = RoundedCornerShape(Dim.radius)
 /** Text. One line unless [lines] says more; what does not fit ends in an ellipsis. */
 @Composable
 fun T(text: String, modifier: Modifier = Modifier, style: TextStyle = Hc.type.body, color: Color = Hc.colors.ink, lines: Int = 1) {
-    BasicText(text, modifier, style.copy(color = color), maxLines = lines, overflow = TextOverflow.Ellipsis)
+    // Words being looked for in the view are marked here as in any other text.
+    val sought = LocalFind.current?.query.orEmpty()
+    if (sought.isBlank() || !text.contains(sought, ignoreCase = true)) BasicText(text, modifier, style.copy(color = color), maxLines = lines, overflow = TextOverflow.Ellipsis)
+    else BasicText(marked(AnnotatedString(text), sought, SpanStyle(background = Hc.colors.waiting.copy(alpha = 0.45f))), modifier, style.copy(color = color), maxLines = lines, overflow = TextOverflow.Ellipsis)
 }
 
 /** Text of any length in which every reference (T-1, @handle, C-1, D-1, kb:slug, #1) opens what it names. */
@@ -93,7 +97,7 @@ fun RefText(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modifi
             }
         }
     }
-    BasicText(annotated, modifier, style.copy(color = color))
+    BasicText(marked(annotated, LocalFind.current?.query.orEmpty(), SpanStyle(background = Hc.colors.waiting.copy(alpha = 0.45f))), modifier, style.copy(color = color))
 }
 
 /** Makes something tappable, with a held press for the second action where there is one. */
