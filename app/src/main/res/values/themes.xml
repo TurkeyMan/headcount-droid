@@ -1,0 +1,8 @@
+<resources>
+    <!-- What shows before the first frame is drawn. Everything after that is drawn by the app's own theme. -->
+    <style name="Theme.Headcount" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

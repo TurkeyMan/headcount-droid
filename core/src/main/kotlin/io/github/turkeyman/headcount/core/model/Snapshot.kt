@@ -1,0 +1,76 @@
+package io.github.turkeyman.headcount.core.model
+
+/**
+ * The shared picture of a company at one moment: who is here, what they are doing and what waits on the reader.
+ * Everything a list draws comes from one of these, so a list never shows two moments at once.
+ */
+data class Snapshot(
+    val people: List<Person> = emptyList(),
+    val attention: List<AttentionItem> = emptyList(),
+    val decisions: List<Decision> = emptyList(),
+    val chats: List<Chat> = emptyList(),
+    val tickets: List<TicketSummary> = emptyList(),
+    val articles: List<ArticleSummary> = emptyList(),
+    val pulls: List<Pull> = emptyList(),
+    val accounts: List<Account> = emptyList(),
+    val models: List<ModelInfo> = emptyList(),
+) {
+    fun person(handle: String): Person? = people.firstOrNull { it.handle == handle }
+
+    /** The people who report straight to [handle], in the order the company lists them. */
+    fun reportsTo(handle: String): List<Person> = people.filter { it.reportsTo == handle }
+
+    /** Everyone under [handle], at any depth, each manager ahead of their own reports. */
+    fun everyoneUnder(handle: String): List<Person> = reportsTo(handle).flatMap { listOf(it) + everyoneUnder(it.handle) }
+
+    /** What waits on the reader from one person. */
+    fun waitingFrom(handle: String): List<AttentionItem> = attention.filter { it.who == handle }
+
+    fun warmthOf(person: Person): Warmth? = if (person.kind != PersonKind.Agent) null else person.warmth ?: when (person.state) {
+        AgentState.Working -> Warmth.Warm
+        AgentState.NeedsInput, AgentState.Paused -> Warmth.Unsure
+        AgentState.Stopped, AgentState.Sleeping -> Warmth.Cold
+        else -> Warmth.Unknown
+    }
+
+    /** What a person runs on, or null for someone who runs on nothing known. */
+    fun runsOn(person: Person): RunsOn? {
+        val model = models.firstOrNull { it.name == person.model } ?: return null
+        val account = accounts.firstOrNull { it.name == person.account } ?: return null
+        return RunsOn(model.name, model.key, model.maker.lowercase(), model.old, person.effort?.let { it.ordinal + 1 } ?: 0,
+            person.effort?.name?.lowercase(), account.name, account.fullest?.used ?: 0)
+    }
+
+    /** What an address stands for. An address that names nothing is described as missing, never thrown on. */
+    fun describe(address: Address): Described {
+        val id = address.id
+        when (address.kind) {
+            Address.Kind.Chat -> {
+                address.handle?.let { handle -> person(handle)?.let { return Described(Address.Kind.Chat, it.name, it.name, it.role, it.unread, it) } }
+                chats.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Chat, it.title, it.title, "${it.members.size} people", it.unread) }
+            }
+            Address.Kind.Ticket -> tickets.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Ticket, it.title, it.id, it.status) }
+            Address.Kind.Pull -> pulls.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Pull, it.title, "#${it.id}", it.state) }
+            Address.Kind.Article -> articles.firstOrNull { it.slug == id }?.let { return Described(Address.Kind.Article, it.title, it.title, it.tags.joinToString(", ")) }
+            Address.Kind.Decision -> decisions.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Decision, it.question, it.id, "Decision") }
+            null -> {}
+        }
+        return Described(null, address.key, address.key, "Not found")
+    }
+
+    /** Everything whose name or id contains [query], grouped as an interface lists it. An empty query finds nothing. */
+    fun search(query: String, me: String): List<SearchGroup> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        fun has(vararg texts: String?) = texts.any { it?.contains(q, ignoreCase = true) == true }
+        return listOf(
+            SearchGroup("People", people.filter { it.handle != me && has(it.name, it.handle, it.role) }.map { SearchHit(Address.chatWith(it.handle), it.name, it.role) }),
+            SearchGroup("Chats", chats.filter { has(it.title, it.id) }.map { SearchHit(Address.chat(it.id), it.title, it.id) }),
+            SearchGroup("Tickets", tickets.filter { has(it.title, it.id) }.map { SearchHit(Address.ticket(it.id), it.title, it.id) }),
+            SearchGroup("Knowledge", articles.filter { has(it.title, it.slug) || it.tags.any { tag -> has(tag) } }.map { SearchHit(Address.article(it.slug), it.title, it.tags.joinToString(", ")) }),
+        ).filter { it.hits.isNotEmpty() }
+    }
+}
+
+data class SearchHit(val address: Address, val title: String, val hint: String)
+data class SearchGroup(val title: String, val hits: List<SearchHit>)
