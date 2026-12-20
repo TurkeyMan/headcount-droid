@@ -1,0 +1,16 @@
+name: Forge gate qualification
+on:
+  push:
+    branches:
+      - forge-gate-qualification/run
+permissions: {}
+jobs:
+  qualification:
+    name: Forge gate fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Hold the check open
+        run: sleep 300
+      - name: Report the tested commit
+        run: printf '%s\n' "$GITHUB_SHA"
