@@ -28,9 +28,28 @@ Then enter `localhost:4780`. Plain HTTP is accepted only for `localhost` and `12
 The team, what waits on you, your chats, open tickets and the knowledge base are read from Serve and asked for again every five seconds while the app is on screen; an open chat every three. When Serve stops answering, the last picture stays and the top bar says it is not current.
 
 - Opening a chat marks it read, because Serve records that when it sends the messages.
-- Serve gives no unread count per chat or person, so those show none. What is new is listed under Attention, from open decisions and unread notices.
+- Serve gives no unread count per chat or person, so the app counts them: the posts a chat has now, less those it had when it was last being read. What was read is kept on the phone between runs.
+- What is new is listed under Attention, from open decisions and unread notices. A notice of a post leaves the list once its chat has been read.
 - Sending a message and answering a decision are sent once. If the reply is lost the app reports a failure although Serve may have taken the change.
 
+## Releases
+
+Pushing a tag such as `v0.1.0` builds that version and publishes a GitHub release with the APK attached. The version is the tag without its `v`.
+
+A release is signed with the project's own key, so each version installs over the last. The key is not in the repository. It is given to the build as four repository secrets:
+
+| Secret | What it holds |
+| --- | --- |
+| `HEADCOUNT_KEYSTORE` | The keystore file, in base64 |
+| `HEADCOUNT_KEYSTORE_PASSWORD` | What opens the keystore |
+| `HEADCOUNT_KEY_ALIAS` | The name of the key in it |
+| `HEADCOUNT_KEY_PASSWORD` | What opens the key |
+
+Without them a tag still publishes a release, but of a debug build signed with a key made on the runner, which cannot be installed over another build. The release says which it is.
+
+To build a signed release on your own machine, set `HEADCOUNT_KEYSTORE_FILE` to the keystore's path and the last three of those as environment variables, then run `./gradlew :app:assembleRelease`.
+
+A release build reaches a Serve over HTTPS only. Plain HTTP to `localhost` is a debug build's.
 ## Layout
 
 | Module | What it holds |

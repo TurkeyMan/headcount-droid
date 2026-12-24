@@ -1,0 +1,57 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 builds the app at that version and publishes it as a GitHub release with the APK attached.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      HEADCOUNT_VERSION_CODE: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Take the version from the tag
+        run: echo "HEADCOUNT_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      # The signing key is a repository secret, the keystore file in base64. With it every release is signed alike, so
+      # one version installs over the last. It is written outside the checkout and only for this job.
+      - name: Put the signing key in place
+        env:
+          KEYSTORE: ${{ secrets.HEADCOUNT_KEYSTORE }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.jks"
+            echo "HEADCOUNT_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Test the core
+        run: ./gradlew :core:test
+      # Without the key there is still something to install: a debug build, signed with a key made on this runner. It
+      # cannot be installed over another release, and the release says so.
+      - name: Build the app
+        env:
+          HEADCOUNT_KEYSTORE_PASSWORD: ${{ secrets.HEADCOUNT_KEYSTORE_PASSWORD }}
+          HEADCOUNT_KEY_ALIAS: ${{ secrets.HEADCOUNT_KEY_ALIAS }}
+          HEADCOUNT_KEY_PASSWORD: ${{ secrets.HEADCOUNT_KEY_PASSWORD }}
+        run: |
+          if [ -n "$HEADCOUNT_KEYSTORE_FILE" ]; then
+            ./gradlew :app:assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk "headcount-$HEADCOUNT_VERSION.apk"
+            echo "NOTES=Signed with the project's key: it installs over an earlier release." >> "$GITHUB_ENV"
+          else
+            ./gradlew :app:assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "headcount-$HEADCOUNT_VERSION-debug.apk"
+            echo "NOTES=A debug build signed with a throwaway key, because the repository has no signing key yet. Uninstall any other Headcount build before installing it." >> "$GITHUB_ENV"
+          fi
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" headcount-*.apk --title "Headcount for Android $HEADCOUNT_VERSION" --notes "$NOTES" --verify-tag
