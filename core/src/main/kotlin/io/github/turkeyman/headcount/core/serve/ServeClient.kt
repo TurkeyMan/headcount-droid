@@ -40,6 +40,12 @@ class ServeClient(private val session: ServeSession) {
     /** The companies this person may open. */
     suspend fun companies(): List<CompanyEntry> = json.decodeFromString<Registry>(send("/api/company-registry", null)).companies
 
+    /**
+     * Asks Serve itself, for what belongs to the person or to the server and not to one company: a GET of [path]
+     * such as "/api/auth/sessions", or with [body] a POST. What Serve refuses is thrown with its own words.
+     */
+    suspend fun ask(path: String, body: JsonObject? = null): JsonElement = send(path, body?.toString()).let { if (it.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(it) }
+
     /** The API prefix of one company; null is a Serve with a single unregistered company. */
     fun base(company: String?) = if (company == null) "/api/" else "/api/company/$company/"
 
@@ -48,6 +54,9 @@ class ServeClient(private val session: ServeSession) {
 
     /** A GET of a file under a company, such as "attachment/A-1". */
     suspend fun file(company: String?, path: String): ByteArray = reply(base(company) + path, null).bytes
+
+    /** A change made through a plain route under a company, such as "accounts/refresh". Sent once; see the class note. */
+    suspend fun post(company: String?, path: String, body: JsonObject = JsonObject(emptyMap())): JsonElement = send(base(company) + path, body.toString()).let { if (it.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(it) }
 
     /** A read offered only as a tool, such as "decision_list". Gives the tool's result. */
     suspend fun query(company: String?, tool: String, args: JsonObject = JsonObject(emptyMap())): JsonElement = run(company, tool, args)

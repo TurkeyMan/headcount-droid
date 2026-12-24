@@ -26,6 +26,7 @@ import io.github.turkeyman.headcount.core.model.Running
 import io.github.turkeyman.headcount.core.model.Person
 import io.github.turkeyman.headcount.core.model.Arriving
 import io.github.turkeyman.headcount.core.model.RecordEntry
+import io.github.turkeyman.headcount.core.settings.SettingsPage
 import io.github.turkeyman.headcount.core.model.ReviewRound
 import io.github.turkeyman.headcount.core.model.TicketLink
 import io.github.turkeyman.headcount.core.model.Picture
@@ -121,6 +122,7 @@ class LiveCompany private constructor(
         val accounts = state.list("accounts").map(::account)
         val decisions = state.list("decisions").filter { it.text("status") == "open" }
         kept.cards = decisions.associate { it.text("id") to it.text("card") }
+        kept.admin = state.flag("server_admin")
         // Articles change seldom, so they are asked for on the first round and every twelfth after.
         if (kept.round++ % 12 == 0) kept.articles = client.query(id, "search", buildJsonObject { put("in", buildJsonArray { add(JsonPrimitive("kb")) }); put("limit", 200) }).obj()
             .list("articles").map { ArticleSummary(it.text("ref").removePrefix("kb:"), it.text("title"), it.strings("tags"), it.text("updated_at")) }
@@ -426,6 +428,8 @@ class LiveCompany private constructor(
         })
     }
 
+    override fun settings(): List<SettingsPage> = liveSettings(client, id, name, kept.admin, now, zone)
+
     override suspend fun retire(handle: String) { client.run(id, "staff_retire", buildJsonObject { put("handle", handle) }) }
 
     override suspend fun restore(handle: String) { client.run(id, "staff_restore", buildJsonObject { put("handle", handle) }) }
@@ -512,6 +516,8 @@ class LiveCompany private constructor(
         var cards = emptyMap<String, String>()
         var articles = emptyList<ArticleSummary>()
         var round = 0
+        /** Whether the reader administers the server, as Serve last said. */
+        var admin = false
         /** How many posts each chat had when it was last being read. */
         val seen = java.util.concurrent.ConcurrentHashMap<String, Int>()
         /** When each chat was last being read, in the clock's milliseconds: a notice of a post from before then has been seen. */

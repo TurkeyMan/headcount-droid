@@ -83,10 +83,22 @@ class LiveCompanyTest {
                     path == "/api/company/acme/staff/ada/activity" -> ok("""{"member":"ada","events":[{"id":2,"at":"2026-01-01T11:30:00Z","summary":"T-3: half done","refs":["T-3"]},{"id":1,"at":"2026-01-01T09:00:00Z","summary":"Started T-3","refs":["T-3"]}],"older":null}""")
                     path == "/api/company/acme/attachment/A-4" -> MockResponse().setBody(okio.Buffer().write(byteArrayOf(-119, 80, 78, 71, 0, -1)))
                     path == "/api/company/acme/ticket/T-99" -> MockResponse().setResponseCode(400).setBody("""{"error":"No such ticket"}""")
+                    path == "/api/company/acme/projects" -> ok("""{"projects":[{"slug":"web","name":"Web","status":"active","health":"green","now":"Going well","lead":"@morgan"}]}""")
+                    path == "/api/company/acme/pr-policy" -> ok("""{"company":5}""")
+                    path == "/api/company/acme/pr-policy?project=web" -> ok("""{"company":5,"override":null}""")
+                    path == "/api/company/acme/project/web/forge" -> MockResponse().setResponseCode(403).setBody("""{"error":"Only a manager"}""")
+                    path == "/api/company/acme/settings" -> MockResponse().setResponseCode(404).setBody("""{"error":"Not found"}""")
+                    path == "/api/serve/settings" -> ok("""{"rows":[{"key":"Loopback port","observed":"4780"}]}""")
+                    path == "/api/serve/admin" -> ok("""{"users":[{"id":1,"username":"manu","display_name":"Manu","is_server_admin":true,"disabled_at":null}],"grants":[{"user_id":1,"company_id":"acme","staff_id":1}],"companies":[{"id":"acme","name":"Acme"}]}""")
+                    path == "/api/serve/admin/users/disabled" -> { posted += path to request.body.readUtf8(); ok("""{"ok":true}""") }
+                    path == "/api/auth/sessions" -> ok("""{"current":7,"sessions":[{"id":7,"device":"Headcount for Android on Pixel","created_at":"2026-01-01T09:00:00Z","last_seen_at":"2026-01-01T11:58:00Z","remembered":true,"expires_at":"2026-01-31T09:00:00Z"},{"id":5,"device":"","created_at":"2025-12-30T09:00:00Z","last_seen_at":"2025-12-30T10:00:00Z","remembered":false}]}""")
+                    path == "/api/auth/sessions/revoke" || path == "/api/auth/tokens/revoke" -> { posted += path to request.body.readUtf8(); ok("""{"ok":true}""") }
+                    path == "/api/auth/tokens" && request.method == "POST" -> { posted += path to request.body.readUtf8(); ok("""{"token":"hc_pat_new"}""") }
+                    path == "/api/auth/tokens" -> ok("""{"tokens":[{"id":3,"label":"Report","scope":"read","prefix":"hc_pat_ab","company_ids":["acme"],"expires_at":null,"last_used_at":null,"revoked_at":null},{"id":2,"label":"Old","scope":"read","prefix":"x","revoked_at":"2025-01-01T00:00:00Z"}],"companies":[{"id":"acme","name":"Acme"}]}""")
                     path.startsWith("/api/company/acme/tool/") -> {
                         val tool = path.substringAfterLast('/')
                         posted += tool to request.body.readUtf8()
-                        ok(if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
+                        ok(if (tool == "subscriptions") """{"ok":true,"result":[{"id":4,"target_type":"ticket","target":"T-3","project":null,"unassigned_only":0}]}""" else if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
                     }
                     else -> MockResponse().setResponseCode(404).setBody("""{"error":"Not found"}""")
                 }
@@ -214,6 +226,55 @@ class LiveCompanyTest {
         assertEquals(listOf("staff_retire" to """{"handle":"ada"}""", "staff_restore" to """{"handle":"gone"}""", "staff_delete" to """{"handle":"gone"}"""), posted.toList())
     }
 
+    @Test fun `settings pages read what they show and send what is asked of them`() = runBlocking {
+        val pages = open().settings().associateBy { it.id }
+        fun table(sections: List<io.github.turkeyman.headcount.core.settings.Section>) = sections.single().fields.single() as io.github.turkeyman.headcount.core.settings.Field.Table
+        val browsers = table(pages.getValue("browsers").load())
+        assertEquals(listOf("Headcount for Android on Pixel (this one)" to listOf("Signed in 1 Jan 2026", "Last used 2 min ago", "Remembered until 31 Jan 2026"), "A browser" to listOf("Signed in 30 Dec 2025", "Last used 2 d ago")),
+            browsers.rows.map { it.title to it.lines })
+        val following = table(pages.getValue("following").load())
+        assertEquals(listOf("T-3" to listOf("a ticket")), following.rows.map { it.title to it.lines })
+        val tokens = table(pages.getValue("tokens").load())
+        // A token that was revoked is no longer listed.
+        assertEquals(listOf("Report" to "May read in Acme"), tokens.rows.map { it.title to it.lines.first() })
+        posted.clear()
+        browsers.actions.single().run(browsers.rows[1])
+        following.actions.single().run(following.rows.single())
+        following.add!!.run(mapOf("target_type" to "staff", "target" to " @ada "))
+        // What a new token is is given back to be shown once.
+        assertEquals("hc_pat_new", tokens.add!!.run(mapOf("label" to "Phone", "scope" to "read_write", "where" to "acme", "days" to "30")))
+        assertEquals(listOf("/api/auth/sessions/revoke" to """{"session_id":5}""", "unsubscribe" to """{"id":4}""", "subscribe" to """{"target_type":"staff","target":"@ada"}""",
+            "/api/auth/tokens" to """{"label":"Phone","scope":"read_write","company_ids":["acme"],"expires_at":"2026-01-31T12:00:00Z"}"""), posted.toList())
+    }
+
+    @Test fun `the company and server pages read what they show, open a thing listed on its own page, and send only what is asked`() = runBlocking {
+        val pages = open().settings().associateBy { it.id }
+        fun fields(page: io.github.turkeyman.headcount.core.settings.SettingsPage) = runBlocking { page.load() }.flatMap { it.fields }
+        // One who does not administer the server is not offered what is the server's own; the fake Serve says nothing, which is no.
+        assertEquals(listOf("browsers", "following", "tokens", "general", "accounts", "pulls", "projects", "roles", "people", "github", "guidance", "review", "host"), pages.keys.toList())
+        val projects = fields(pages.getValue("projects")).single() as io.github.turkeyman.headcount.core.settings.Field.Table
+        assertEquals(listOf("Web" to listOf("active · Going well")), projects.rows.map { it.title to it.lines })
+        // A project's own page shows what can be read of it: the repositories are a manager's, and are left out where refused.
+        val project = fields(projects.page!!(projects.rows.single()))
+        assertEquals(listOf("About it", "Reminding to rebase"), project.map { (it as io.github.turkeyman.headcount.core.settings.Field.Form).label })
+        posted.clear()
+        (project[0] as io.github.turkeyman.headcount.core.settings.Field.Form).run(mapOf("name" to "Web", "lead" to "ada", "status" to "paused", "health" to "amber", "now" to "Held"))
+        (project[1] as io.github.turkeyman.headcount.core.settings.Field.Form).run(mapOf("behind" to ""))
+        projects.add!!.run(mapOf("name" to " New Thing! "))
+        (fields(pages.getValue("pulls")).single() as io.github.turkeyman.headcount.core.settings.Field.Form).run(mapOf("behind" to "8"))
+        assertEquals(listOf("project_define" to """{"slug":"web","name":"Web","lead":"ada","status":"paused","health":"amber","now":"Held"}""", "pr_policy_set" to """{"project":"web","behind_limit":null}""",
+            "project_define" to """{"slug":"new-thing","name":"New Thing!"}""", "pr_policy_set" to """{"behind_limit":8}"""), posted.toList())
+        // The options a server was started with are read from wherever that server keeps them.
+        assertEquals(listOf("Loopback port" to "4780"), fields(pages.getValue("host")).map { (it as io.github.turkeyman.headcount.core.settings.Field.Info).let { info -> info.label to info.value } })
+    }
+
+    @Test fun `review criteria survive being edited as text, over several lines and with colons of their own`() {
+        val text = "minimal-pr: The fewest patches.\nclear-text: State the movement.\nNo \"Co-Authored-By: someone\" lines.\n\nAnd no ticket ids."
+        assertEquals("""[{"id":"minimal-pr","text":"The fewest patches."},{"id":"clear-text","text":"State the movement.\nNo \"Co-Authored-By: someone\" lines.\n\nAnd no ticket ids."}]""", criteriaOf(text).toString())
+        assertEquals("[]", criteriaOf("  \n").toString())
+        assertThrows(IllegalArgumentException::class.java) { criteriaOf("Something with no name") }
+        assertThrows(IllegalArgumentException::class.java) { criteriaOf("empty-one:\nnext-one: has words") }
+    }
     @Test fun `a message goes to the conversation shared with a person, or opens one`() = runBlocking {
         val company = open()
         posted.clear()

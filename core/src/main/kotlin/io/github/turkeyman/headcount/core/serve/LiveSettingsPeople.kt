@@ -1,0 +1,253 @@
+// The settings of the company's roles and people, its connections to GitHub, and the standing text and review criteria
+// that are set at three levels: the company's, a project's and a role's.
+//
+// Where the web client edits a list of values in a table of its own, a phone takes the list as lines of text, one to a
+// line. A level is a part of the page; a project or a role is opened on a page of its own from its row.
+package io.github.turkeyman.headcount.core.serve
+
+import io.github.turkeyman.headcount.core.settings.Field
+import io.github.turkeyman.headcount.core.settings.Input
+import io.github.turkeyman.headcount.core.settings.Row
+import io.github.turkeyman.headcount.core.settings.Section
+import io.github.turkeyman.headcount.core.settings.SettingsPage
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+private fun JsonObject.text(key: String): String = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content.orEmpty()
+private fun JsonObject.flag(key: String): Boolean = text(key).let { it == "true" || it == "1" }
+private fun JsonObject.has(key: String): Boolean = this[key].let { it != null && it !is JsonNull }
+private fun JsonElement?.list(key: String): List<JsonObject> = ((this as? JsonArray) ?: (this as? JsonObject)?.get(key) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+private fun JsonObject.child(key: String): JsonObject? = this[key] as? JsonObject
+private fun JsonObject.words(key: String): List<String> = (this[key] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }
+private fun id(text: String): JsonPrimitive = text.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(text)
+private fun lines(text: String?): List<String> = text.orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+private val MAY = mapOf("read_only" to "look only", "read_write" to "may push")
+private const val CRITERIA_HELP = "Each starts on a line of its own with its short name and a colon, then what the reviewer checks, which may run over more lines. A short name is lower-case letters, digits and hyphens."
+private val CRITERION = Regex("^([a-z0-9][a-z0-9-]*):\\s*(.*)$")
+
+/** Review criteria as text: each starts with "short-name: " and runs until the next that does. */
+private fun criteriaText(of: JsonObject?, key: String = "criteria"): String = of.list(key).joinToString("\n") { it.text("id") + ": " + it.text("text") }
+
+/**
+ * Review criteria read back from text. A line that starts with a short name and a colon begins a criterion; any other
+ * line belongs to the one before it, so what is checked can run over several lines and hold colons of its own.
+ * Text before the first short name is refused, with words for the person.
+ */
+internal fun criteriaOf(text: String?): JsonArray {
+    val found = mutableListOf<Pair<String, StringBuilder>>()
+    for (line in text.orEmpty().lines()) {
+        val start = CRITERION.find(line)
+        if (start != null) found += start.groupValues[1] to StringBuilder(start.groupValues[2])
+        else if (found.isNotEmpty()) found.last().second.append('\n').append(line)
+        else if (line.isNotBlank()) throw IllegalArgumentException("Start with a short name and a colon, such as \"clear-text: \". \"${line.trim().take(40)}\" has none.")
+    }
+    return buildJsonArray {
+        for ((name, words) in found) {
+            val said = words.toString().trim()
+            if (said.isEmpty()) throw IllegalArgumentException("Say what \"$name\" checks.")
+            add(buildJsonObject { put("id", name); put("text", said) })
+        }
+    }
+}
+private fun forgeName(one: JsonObject): String = when {
+    one.text("provider") == "github_pat" -> one.text("label").let { if (it.isEmpty()) "@" + one.text("github_login") else it + " · @" + one.text("github_login") }
+    one.has("installation_id") -> "GitHub App installation " + one.text("installation_id")
+    else -> "Connection"
+}
+private fun reaches(one: JsonObject): String = one.list("repositories").size.let { if (it == 0) "no repositories" else if (it == 1) "1 repository" else "$it repositories" }
+
+/** The pages of roles, people, GitHub, guidance and review criteria. */
+internal fun peoplePages(client: ServeClient, company: String?): List<SettingsPage> {
+    suspend fun roles(): List<JsonObject> = client.read(company, "positions").list("positions")
+    suspend fun staff(): List<JsonObject> = (client.read(company, "state") as? JsonObject).list("staff").filter { it.text("status") != "retired" }
+
+    fun rolePage(slug: String, title: String): SettingsPage = SettingsPage("role:$slug", "Company", title, "A role: what it is for, who it answers to and what its holders are told.") {
+        val all = roles()
+        val role = all.firstOrNull { it.text("slug") == slug } ?: throw ServeRefused("That role is no longer listed.", 404)
+        listOf(
+            Section(fields = listOf(
+                Field.Form("The role", listOf(
+                    Input.Text("title", "Title", value = role.text("title")),
+                    Input.Choice("reports_to", "Answers to", listOf("" to "No one") + all.filter { it.text("slug") != slug }.map { it.text("slug") to it.text("title") }, role.text("reports_to")),
+                    Input.Toggle("can_manage", "May manage", "Hire, assign, change roles and settle what the company decides.", role.flag("can_manage")),
+                    Input.Toggle("cross_company_send", "May write to other companies", "Its agents may open a chat with one person of another company on this Serve, and reply in it. Reading what arrives needs no leave.", role.flag("cross_company_send")))) { made ->
+                    client.run(company, "position_define", buildJsonObject {
+                        put("slug", slug); made["title"]?.let { put("title", it.trim()) }; made["reports_to"]?.let { put("reports_to", it) }
+                        made["can_manage"]?.let { put("can_manage", it == "true") }; made["cross_company_send"]?.let { put("cross_company_send", it == "true") }
+                    })
+                    null
+                },
+                Field.Table("Held by", role.words("occupants").map { Row(it, it) }, empty = "Vacant.",
+                    add = Field.Form("Add a person", listOf(Input.Text("name", "Name"), Input.Choice("kind", "Is", listOf("agent" to "an agent", "human" to "a person"), "agent")), submit = "Add") { made ->
+                        client.run(company, "staff_hire", buildJsonObject { put("handle", shortName(made["name"].orEmpty(), "name")); put("name", made["name"].orEmpty().trim()); put("kind", made["kind"].orEmpty().ifEmpty { "agent" }); put("position", slug) })
+                        null
+                    }))),
+            Section("What it does", fields = listOf(Field.Form("What its holders are told", listOf(
+                Input.Text("description", "Answerable for", "One or two sentences. Others read this to know who to ask.", role.text("description"), long = true),
+                Input.Text("role_prompt", "Standing guidance", "Given to every holder before their first turn.", role.text("role_prompt"), long = true))) { made ->
+                client.run(company, "position_define", buildJsonObject { put("slug", slug); made["description"]?.let { put("description", it) }; made["role_prompt"]?.let { put("role_prompt", it) } })
+                null
+            })),
+            Section("What its holders run on", "A new session of this role starts on one of these that has room. With none listed, each account offers its usual model. A person's own choice, made from their badge, comes first.",
+                listOf(Field.Table("Models it may use", role.list("worker_model_pairs").map { Row(it.text("account_id") + "|" + it.text("model"), it.text("model"), listOfNotNull("On " + it.text("account"), it.text("effort").ifEmpty { null }?.let { e -> "Effort $e" })) },
+                    empty = "None listed: each account offers its usual model."),
+                    Field.Info("When its account runs out", mapOf("swap" to "Move the session to another of these", "handover" to "Start afresh on another, from a brief")[role.text("exhaustion_migration")] ?: "Wait for the account",
+                        "Changed in the desk client"))))
+    }
+
+    fun personPage(handle: String, name: String): SettingsPage = SettingsPage("person:$handle", "Company", name, "One of the company: what is said of them, and for an agent what it may use.") {
+        val person = client.read(company, "staff/$handle") as? JsonObject ?: throw ServeRefused("That person is no longer listed.", 404)
+        // The folders are Serve's to show: it keeps them from anyone but a person who manages, and only an agent has any.
+        val folders = if (person.text("kind") != "agent") null else try { client.read(company, "staff/$handle/workdirs") as? JsonObject } catch (_: ServeRefused) { null }
+        buildList {
+            add(Section(fields = listOf(
+                Field.Info("Role", person.list("positions").joinToString(", ") { it.text("title") }.ifEmpty { "None" }),
+                Field.Form("What is said of them", listOf(
+                    Input.Text("name", "Name", value = person.text("name")),
+                    Input.Text("expertise", "Knows about", "Words others can search to find who to ask, with commas between.", person.words("expertise").joinToString(", ")),
+                    Input.Text("persona", "Manner", "How they come across. Added to their prompt.", person.text("persona"), long = true))) { made ->
+                    client.run(company, "staff_set", buildJsonObject {
+                        put("handle", handle); made["name"]?.let { put("name", it.trim()) }; made["persona"]?.let { put("persona", it) }
+                        made["expertise"]?.let { said -> put("expertise", buildJsonArray { said.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { add(JsonPrimitive(it)) } }) }
+                    })
+                    null
+                })))
+            if (folders != null) {
+                val gone = folders.words("configured").filter { it !in folders.words("available") }
+                add(Section("Folders it may use", "Beside its own folder, and those its role, project and tickets give it. It may read and change what is in them, from its next turn on.",
+                    listOf(Field.Form("Full paths", listOf(Input.Text("folders", "Folders, one to a line",
+                        "On the computer the server runs on." + if (gone.isEmpty()) "" else " Not found now, and so not given: " + gone.joinToString(", "), folders.words("configured").joinToString("\n"), long = true))) { made ->
+                        client.post(company, "staff/$handle/workdirs", buildJsonObject { put("folders", buildJsonArray { lines(made["folders"]).forEach { add(JsonPrimitive(it)) } }); folders["version"]?.let { put("version", it) } })
+                        null
+                    })))
+            }
+        }
+    }
+
+    fun connectionPage(key: String, title: String): SettingsPage = SettingsPage("forge:$key", "Company", title, "One connection to GitHub.") {
+        val one = (client.read(company, "forge/accounts") as? JsonObject).list("accounts").firstOrNull { it.text("id") == key } ?: throw ServeRefused("That connection is no longer listed.", 404)
+        val token = one.text("provider") == "github_pat"
+        val live = one.text("state") != "disconnected"
+        val at = buildJsonObject { put("account_id", id(key)); one["generation"]?.let { put("expected_generation", it) } }
+        buildList {
+            add(Section(fields = buildList {
+                add(Field.Info("State", one.text("state"), one.text("detail")))
+                if (token && live) {
+                    add(Field.Info("Reaches", reaches(one), one.list("repositories").joinToString(", ") { it.text("name") }))
+                    add(Field.Action("Read the repositories again", "After the token was given more or fewer repositories on GitHub.") { client.post(company, "forge/token/refresh", at) })
+                    add(Field.Form("What agents may do", listOf(Input.Choice("access", "Agents may", listOf("read_only" to "Look only", "read_write" to "Push branches and change pull requests"), one.text("access").ifEmpty { "read_only" },
+                        "With look only, a person pushes and opens pull requests. Pushes never reach the base branch."))) { made ->
+                        client.post(company, "forge/token/access", JsonObject(at + ("access" to JsonPrimitive(made["access"].orEmpty().ifEmpty { "read_only" }))))
+                        null
+                    })
+                }
+            }))
+            if (live) add(Section("Disconnecting", fields = listOf(Field.Action("Disconnect", "Tickets waiting on its checks wait until it is back.", danger = true, confirm = "Disconnect this connection to GitHub?") {
+                if (token) client.post(company, "forge/token/disconnect", at) else client.run(company, "forge_connection_clear", at)
+            })))
+        }
+    }
+
+    return listOf(
+        SettingsPage("roles", "Company", "Roles", "What each role is for, who it answers to and what its holders are told.") {
+            val all = roles()
+            listOf(Section(fields = listOf(Field.Table("Roles",
+                all.map { role -> Row(role.text("slug"), role.text("title"), listOf(listOfNotNull("a pool of workers".takeIf { role.text("kind") == "worker" }, role.words("occupants").joinToString(", ").ifEmpty { "vacant" }).joinToString(" · "))) },
+                add = Field.Form("New role", listOf(
+                    Input.Text("name", "Title"),
+                    Input.Choice("kind", "Is", listOf("standing" to "held by named people", "worker" to "a pool agents are added to"), "standing"),
+                    Input.Choice("reports_to", "Answers to", listOf("" to "No one") + all.map { it.text("slug") to it.text("title") }, "")), submit = "Make the role") { made ->
+                    client.run(company, "position_define", buildJsonObject {
+                        put("slug", shortName(made["name"].orEmpty(), "title")); put("title", made["name"].orEmpty().trim()); put("kind", made["kind"].orEmpty().ifEmpty { "standing" })
+                        made["reports_to"]?.takeIf { it.isNotEmpty() }?.let { put("reports_to", it) }
+                    })
+                    null
+                },
+                page = { row -> rolePage(row.id, row.title) }))))
+        },
+        SettingsPage("people", "Company", "People", "Everyone in the company. What an agent runs on is changed from its heading, not here.") {
+            listOf(Section(fields = listOf(Field.Table("People",
+                staff().map { p -> Row(p.text("handle"), p.text("display").ifEmpty { p.text("name") }, listOf(p.list("positions").joinToString(", ") { it.text("title") }.ifEmpty { "No role" } + " · @" + p.text("handle"))) },
+                page = { row -> personPage(row.id, row.title) }))))
+        },
+        // A connection to GitHub is a token a person pasted, or an installation of the company's GitHub App. The App is
+        // installed from a page Serve itself serves in a browser, as GitHub sends the person back to that address.
+        SettingsPage("github", "Company", "GitHub", "How the company reaches its repositories. Agents push branches and change pull requests only through a connection that allows it.") {
+            val forge = client.read(company, "forge/accounts") as? JsonObject
+            listOf(Section(fields = listOf(Field.Table("Connections",
+                forge.list("accounts").map { one -> Row(one.text("id"), forgeName(one), listOf(listOfNotNull(one.text("state"), reaches(one).takeIf { one.text("provider") == "github_pat" }, MAY[one.text("access")]).joinToString(" · "))) },
+                add = if (forge?.flag("can_use_token") != true) null else Field.Form("Connect with a token", listOf(
+                    Input.Text("token", "Token", "A fine-grained token from GitHub, for the repositories to link. It needs to read Contents, Pull requests, Checks and Metadata; to let agents push, Contents and Pull requests need read and write.", secret = true),
+                    Input.Text("label", "Called")), submit = "Connect") { made ->
+                    client.post(company, "forge/token/connect", buildJsonObject { put("token", made["token"].orEmpty().trim()); put("label", made["label"].orEmpty().trim()) })
+                    null
+                },
+                empty = "The company is not connected to GitHub.",
+                page = { row -> connectionPage(row.id, row.title) }))))
+        },
+        SettingsPage("guidance", "Company", "Guidance", "Standing text an agent is given before its first turn, in this order: the company's, then its project's, then its role's.") {
+            val guidance = client.read(company, "company-guidance") as? JsonObject
+            val own = guidance?.child("company")
+            val all = roles()
+            val projects = client.read(company, "projects").list("projects")
+            // An older Serve keeps a project's guidance but does not give it to be read; then it is not offered to be written over unseen.
+            val ofProjects = (guidance?.get("projects") as? JsonArray)?.mapNotNull { it as? JsonObject }
+            listOf(
+                Section("Company", if (guidance?.flag("exists") == true) "Given to everyone." else "Nothing is saved yet. Saving it for the first time also turns on the startup templates kept in the company's repositories.",
+                    listOf(Field.Form("The company's", listOf(
+                        Input.Text("name", "Heading", "What the text is called in an agent's prompt.", own?.text("name").orEmpty()),
+                        Input.Text("text", "Text", value = own?.text("text").orEmpty(), long = true))) { made ->
+                        client.run(company, "startup_guidance_set", buildJsonObject { put("company", buildJsonObject { put("name", made["name"].orEmpty()); put("text", made["text"].orEmpty()) }) })
+                        null
+                    })),
+                Section("Project", "Then, to everyone working on one project.", listOf(
+                    if (ofProjects == null) Field.Info("A project's", "Not shown", "This Serve does not give a project's guidance to be read")
+                    else Field.Table("Projects", projects.map { p -> Row(p.text("slug"), p.text("name"), listOf(if (ofProjects.firstOrNull { it.text("slug") == p.text("slug") }?.text("text").isNullOrBlank()) "None of its own" else "Has its own")) },
+                        empty = "The company has no projects.",
+                        page = { row ->
+                            SettingsPage("guidance:project:${row.id}", "Company", "Guidance for ${row.title}", "Given to everyone working on this project, after the company's.") {
+                                val now = (client.read(company, "company-guidance") as? JsonObject).list("projects").firstOrNull { it.text("slug") == row.id }
+                                listOf(Section(fields = listOf(Field.Form("The project's", listOf(Input.Text("text", "Text", "Empty clears it.", now?.text("text").orEmpty(), long = true))) { made ->
+                                    client.run(company, "startup_guidance_set", buildJsonObject { put("projects", buildJsonArray { add(buildJsonObject { put("slug", row.id); put("text", made["text"].orEmpty()) }) }) })
+                                    null
+                                })))
+                            }
+                        }))),
+                Section("Role", "Then, to every holder of one role. The same text as on the role's own page.", listOf(
+                    Field.Table("Roles", all.map { role -> Row(role.text("slug"), role.text("title"), listOf(if (role.text("role_prompt").isBlank()) "None of its own" else "Has its own")) },
+                        page = { row -> rolePage(row.id, row.title) }))))
+        },
+        SettingsPage("review", "Company", "Review criteria", "What a review checks, in this order: the company's criteria, then the project's, then those of the role of whoever did the work.") {
+            val review = client.read(company, "review-criteria") as? JsonObject
+            fun level(kind: String, what: String, about: String): Field {
+                // An older Serve has no criteria for a role; then the level says so.
+                if (review?.get(kind) !is JsonArray) return Field.Info("A $what's", "Not offered", "This Serve has no review criteria for a $what")
+                return Field.Table(if (kind == "projects") "Projects" else "Roles",
+                    review.list(kind).map { one -> Row(one.text("slug"), one.text("name").ifEmpty { one.text("title") }, listOf(one.list("criteria").size.let { if (it == 0) "None of its own" else if (it == 1) "1 criterion" else "$it criteria" })) },
+                    page = { row ->
+                        SettingsPage("review:$kind:${row.id}", "Company", "Criteria for ${row.title}", about) {
+                            val now = (client.read(company, "review-criteria") as? JsonObject).list(kind).firstOrNull { it.text("slug") == row.id }
+                            listOf(Section(fields = listOf(Field.Form("Criteria", listOf(Input.Text("criteria", "Criteria", CRITERIA_HELP, criteriaText(now), long = true))) { made ->
+                                client.run(company, "startup_guidance_set", buildJsonObject { put("review_criteria", buildJsonObject { put(kind, buildJsonArray { add(buildJsonObject { put("slug", row.id); put("criteria", criteriaOf(made["criteria"])) }) }) }) })
+                                null
+                            })))
+                        }
+                    })
+            }
+            listOf(
+                Section("Company", "Checked in every review.", listOf(Field.Form("The company's", listOf(Input.Text("criteria", "Criteria", CRITERIA_HELP, criteriaText(review, "company"), long = true))) { made ->
+                    client.run(company, "startup_guidance_set", buildJsonObject { put("review_criteria", buildJsonObject { put("company", criteriaOf(made["criteria"])) }) })
+                    null
+                })),
+                Section("Project", "Then, in a review of one project.", listOf(level("projects", "project", "Checked in a review of this project, after the company's."))),
+                Section("Role", "Then, in a review of work done in one role.", listOf(level("roles", "role", "Checked in a review of work done in this role, after the company's and the project's."))))
+        },
+    )
+}

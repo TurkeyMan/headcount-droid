@@ -1,0 +1,56 @@
+// Settings, described so that an interface can draw any page of them the same way. A page says what it shows; it
+// does not say how. The web client lays the same pages out as wide tables on a desk; a phone draws a table's row as
+// a card with its facts under its name.
+package io.github.turkeyman.headcount.core.settings
+
+/**
+ * One page of settings. [scope] says whose they are: "Personal", "Company" or "Server". [load] reads what the page
+ * shows; it is asked again after anything on the page is changed, so what Serve made of the change is what is seen.
+ */
+class SettingsPage(val id: String, val scope: String, val title: String, val about: String, val load: suspend () -> List<Section>)
+
+/** A part of a page under a heading of its own; a page of one part needs no heading. */
+data class Section(val title: String = "", val about: String = "", val fields: List<Field>)
+
+sealed interface Field {
+    /** Something to read: what it is and what it stands at, with where that comes from in [note]. */
+    data class Info(val label: String, val value: String, val note: String = "") : Field
+
+    /**
+     * A list of things of one kind. Each [RowAction] is offered for every row, and [add] makes a new one. Where a
+     * thing has settings of its own, [page] gives the page for it, opened from its row.
+     */
+    class Table(val label: String, val rows: List<Row>, val actions: List<RowAction> = emptyList(), val add: Form? = null, val empty: String = "None.",
+        val page: ((Row) -> SettingsPage)? = null) : Field
+
+    /** Something to do at once, said by [label]; [help] says what it does. One with [confirm] asks first, in those words. */
+    class Action(val label: String, val help: String = "", val danger: Boolean = false, val confirm: String? = null, val run: suspend () -> Unit) : Field
+
+    /**
+     * Values to fill in and send. [run] is given what was filled in, by the key of each input, and throws with the
+     * reason where the change is refused. What it gives back is shown once, in full, until the page is left: for
+     * something that cannot be read again, such as a new token. Null where there is nothing to show.
+     */
+    class Form(val label: String, val inputs: List<Input>, val submit: String = "Save", val about: String = "", val run: suspend (Map<String, String>) -> String?) : Field
+}
+
+/** One thing in a table: its name, and what else there is to know of it, a fact to a line. */
+data class Row(val id: String, val title: String, val lines: List<String> = emptyList())
+
+/** Something to do to a row. One with [confirm] asks first, in those words. */
+class RowAction(val label: String, val danger: Boolean = false, val confirm: String? = null, val run: suspend (Row) -> Unit)
+
+sealed interface Input {
+    val key: String
+    val label: String
+    val help: String
+
+    /** Words. [secret] hides them as they are typed; [long] gives room for several lines. */
+    data class Text(override val key: String, override val label: String, override val help: String = "", val value: String = "", val secret: Boolean = false, val long: Boolean = false) : Input
+
+    /** One of several, each a value and the words shown for it. */
+    data class Choice(override val key: String, override val label: String, val options: List<Pair<String, String>>, val value: String = "", override val help: String = "") : Input
+
+    /** On or off; sent as "true" or "false". */
+    data class Toggle(override val key: String, override val label: String, override val help: String = "", val value: Boolean = false) : Input
+}
