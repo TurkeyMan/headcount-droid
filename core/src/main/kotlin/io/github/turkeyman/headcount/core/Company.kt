@@ -7,6 +7,7 @@ import io.github.turkeyman.headcount.core.model.LogEntry
 import io.github.turkeyman.headcount.core.model.Memory
 import io.github.turkeyman.headcount.core.model.MemoryText
 import io.github.turkeyman.headcount.core.model.Message
+import io.github.turkeyman.headcount.core.settings.SettingsPage
 import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.core.model.Talk
 import io.github.turkeyman.headcount.core.model.Person
@@ -84,6 +85,9 @@ interface Company {
 
     /** Says [text] in a conversation, with any [pictures]. A first message to a person opens their chat. */
     suspend fun post(address: Address, text: String, pictures: List<Picture> = emptyList())
+
+    /** The pages of settings this person may open, in the order they are listed. */
+    fun settings(): List<SettingsPage>
 
     /** Retires an agent for good. The company refuses while they have work in hand, and says what. */
     suspend fun retire(handle: String)

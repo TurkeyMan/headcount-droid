@@ -25,6 +25,12 @@ import io.github.turkeyman.headcount.core.model.promptParts
 import io.github.turkeyman.headcount.core.model.AccountOptions
 import io.github.turkeyman.headcount.core.model.Arriving
 import io.github.turkeyman.headcount.core.model.RecordEntry
+import io.github.turkeyman.headcount.core.settings.Field
+import io.github.turkeyman.headcount.core.settings.Input
+import io.github.turkeyman.headcount.core.settings.Row
+import io.github.turkeyman.headcount.core.settings.RowAction
+import io.github.turkeyman.headcount.core.settings.Section
+import io.github.turkeyman.headcount.core.settings.SettingsPage
 import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.core.model.Talk
 import io.github.turkeyman.headcount.core.model.SessionRef
@@ -154,6 +160,37 @@ class SampleCompany : Company {
         val said = (listOf(text).filter { it.isNotEmpty() } + pictures.map { "(picture: ${it.name})" }).joinToString("\n\n")
         conversations.update { all -> all + (address.whole.key to all[address.whole.key].orEmpty() + Message(nextMessage++, me.handle, "now", said)) }
     }
+
+    // The sample's settings are kept in memory like the rest of it, so each page can be tried.
+    private val browsers = MutableStateFlow(listOf(Row("1", "This phone (this one)", listOf("Signed in 2 Dec 2026", "Last used just now", "Remembered until 1 Jan 2027")),
+        Row("2", "Desktop app on WORKSTATION", listOf("Signed in 20 Nov 2026", "Last used 3 h ago")), Row("3", "A browser", listOf("Signed in 1 Nov 2026", "Last used 9 d ago"))))
+    private val watches = MutableStateFlow(listOf(Row("1", "T-428", listOf("a ticket")), Row("2", "ticket.created", listOf("a kind of event", "Only Web, not yet assigned"))))
+    private val tokens = MutableStateFlow(listOf(Row("1", "Nightly report", listOf("May read in every company you can open", "Starts hc_pat_4f2a…", "Expires 1 Mar 2027 · last used 6 h ago"))))
+
+    override fun settings(): List<SettingsPage> = listOf(
+        SettingsPage("browsers", "Personal", "Signed-in browsers and apps", "Everywhere you are signed in. Signing one out ends it there at once.") {
+            listOf(Section(fields = listOf(Field.Table("Browsers and apps", browsers.value, listOf(RowAction("Sign out", danger = true, confirm = "Sign this one out?") { row -> browsers.update { it - row } })))))
+        },
+        SettingsPage("following", "Personal", "Following", "You are told about your own tickets and chats without asking. These are what you follow besides.") {
+            listOf(Section(fields = listOf(Field.Table("What you follow", watches.value, listOf(RowAction("Stop following") { row -> watches.update { it - row } }),
+                add = Field.Form("Follow something", listOf(Input.Choice("target_type", "Kind", listOf("ticket" to "a ticket", "conversation" to "a chat", "staff" to "a person"), "ticket"),
+                    Input.Text("target", "What", "A ticket as T-12, a chat as C-5, a person as @handle.")), submit = "Follow") { made ->
+                    val what = made["target"].orEmpty().trim()
+                    if (what.isEmpty()) throw IllegalArgumentException("Say what to follow.")
+                    watches.update { it + Row("w${it.size + 1}", what, listOf("a " + made["target_type"].orEmpty())) }
+                    null
+                }, empty = "You follow nothing besides your own."))))
+        },
+        SettingsPage("tokens", "Personal", "Access tokens", "A token lets a script act as you. It is shown once, when it is made, and cannot be read again.") {
+            listOf(Section(fields = listOf(Field.Table("Your tokens", tokens.value, listOf(RowAction("Revoke", danger = true, confirm = "Revoke this token? Whatever uses it stops working.") { row -> tokens.update { it - row } }),
+                add = Field.Form("New token", listOf(Input.Text("label", "Name"), Input.Choice("scope", "May", listOf("read" to "read", "read_write" to "read and write"), "read"),
+                    Input.Choice("days", "Expires", listOf("30" to "in 30 days", "90" to "in 90 days", "" to "never"), "30")), submit = "Make the token", about = "Copy the token when it is shown. It is not shown again.") { made ->
+                    val label = made["label"].orEmpty().ifBlank { throw IllegalArgumentException("Give the token a name.") }
+                    tokens.update { it + Row("t${it.size + 1}", label, listOf("May " + (if (made["scope"] == "read") "read" else "read and write") + " in every company you can open", "Starts hc_pat_sample…", "Never used")) }
+                    "hc_pat_sample_0000000000000000"
+                }, empty = "You have no tokens."))))
+        },
+    )
 
     override suspend fun retire(handle: String) {
         val person = state.value.people.firstOrNull { it.handle == handle } ?: return

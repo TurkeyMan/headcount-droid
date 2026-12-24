@@ -15,6 +15,7 @@
 // What waits on the person is in sight from every list, and what is open is one tap away from everywhere.
 package io.github.turkeyman.headcount.shell
 
+import io.github.turkeyman.headcount.core.settings.SettingsPage
 import io.github.turkeyman.headcount.ui.Callout
 import io.github.turkeyman.headcount.core.model.Tone
 import androidx.activity.compose.BackHandler
@@ -110,6 +111,9 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
     val now by company.snapshot.collectAsStateWithLifecycle()
     var over by rememberSaveable { mutableStateOf(Over.None) }
     val showing = workspace.showing
+    // The page of settings that is open, by its id; it lies over everything and closing it returns to the settings sheet.
+    val pages = remember(company) { company.settings() }
+    var pageId by rememberSaveable(company) { mutableStateOf<String?>(null) }
 
     // Back puts away what is on top first, then retraces through the views, and only then leaves the app.
     BackHandler(enabled = showing != null || workspace.mode != Mode.Attention) {
@@ -125,8 +129,9 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
             Over.Search -> Search(now, company.me.handle, onDismiss = { over = Over.None }) { over = Over.None; workspace.show(it) }
             Over.Limits -> Sheet("Usage limits", { over = Over.None }) { LimitsDetail(now) }
             Over.Views -> Sheet("Open", { over = Over.None }) { OpenViews(now, workspace) { over = Over.None } }
-            Over.Settings -> Sheet("Settings", { over = Over.None }) { Settings(company, theme, onTheme, others, { over = Over.None; onSwitch(it) }, { over = Over.None; onSignInAgain() }) { over = Over.None; onLeave() } }
+            Over.Settings -> Sheet("Settings", { over = Over.None }) { Settings(company, theme, onTheme, others, { over = Over.None; onSwitch(it) }, { over = Over.None; onSignInAgain() }, pages, { pageId = it.id }) { over = Over.None; onLeave() } }
         }
+        pages.firstOrNull { it.id == pageId }?.let { page -> SettingsPageScreen(page) { pageId = null } }
     }
 }
 
@@ -277,7 +282,7 @@ private fun OpenViews(now: Snapshot, workspace: Workspace, onDone: () -> Unit) {
 }
 
 @Composable
-private fun Settings(company: Company, theme: String, onTheme: (String) -> Unit, others: List<CompanyEntry>, onSwitch: (CompanyEntry) -> Unit, onSignInAgain: () -> Unit, onLeave: () -> Unit) {
+private fun Settings(company: Company, theme: String, onTheme: (String) -> Unit, others: List<CompanyEntry>, onSwitch: (CompanyEntry) -> Unit, onSignInAgain: () -> Unit, pages: List<SettingsPage>, onPage: (SettingsPage) -> Unit, onLeave: () -> Unit) {
     val c = Hc.colors
     Column(Modifier.verticalScroll(rememberScrollState())) {
         SectionTitle("Company")
@@ -289,6 +294,7 @@ private fun Settings(company: Company, theme: String, onTheme: (String) -> Unit,
         if (others.isNotEmpty()) Column(Modifier.padding(start = Dim.pad, end = Dim.pad, top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (other in others) Button("Switch to ${other.name}", Modifier.fillMaxWidth()) { onSwitch(other) }
         }
+        SettingsIndex(pages, onPage)
         SectionTitle("Appearance")
         Segments(listOf(Choice("system", "As the phone"), Choice("slate", "Slate"), Choice("midnight", "Midnight")), theme, onChoose = onTheme)
         // Where the company cannot be read, signing in afresh is offered: a Serve stays silent to a sign-in it has forgotten.
