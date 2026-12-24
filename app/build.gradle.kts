@@ -7,6 +7,11 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// A release is signed with the project's own key where the build is given one, so each version can replace the last
+// on a phone. The key is never in the repository: the build is told where the file is and what opens it. Without
+// one a release build comes out unsigned, and a debug build is signed with whatever key the machine has.
+val keystore: String? = System.getenv("HEADCOUNT_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "io.github.turkeyman.headcount"
     compileSdk = 36
@@ -15,13 +20,23 @@ android {
         applicationId = "io.github.turkeyman.headcount"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        // A release is numbered by the tag it is built from; any other build is the version being worked towards.
+        versionCode = System.getenv("HEADCOUNT_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("HEADCOUNT_VERSION")?.takeIf { it.isNotBlank() } ?: "0.1.0"
     }
 
+    signingConfigs {
+        if (keystore != null) create("release") {
+            storeFile = file(keystore)
+            storePassword = System.getenv("HEADCOUNT_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("HEADCOUNT_KEY_ALIAS")
+            keyPassword = System.getenv("HEADCOUNT_KEY_PASSWORD")
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (keystore != null) signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {
