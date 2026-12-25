@@ -168,6 +168,7 @@ class LiveCompany private constructor(
         return Snapshot(
             me = mine,
             people = people,
+            full = fullOf(state),
             pools = state.list("org").filter { it.text("kind") == "worker" }.map { Pool(it.text("slug"), it.textOrNull("title") ?: it.text("slug")) },
             attention = decisions.map(::asked) + notices(inbox),
             decisions = decisions.map { Decision(it.text("id"), it.text("from").removePrefix("@"), it.textOrNull("ticket"), it.text("question"), it.strings("options"),
@@ -188,7 +189,11 @@ class LiveCompany private constructor(
 
     // ----- the team -----
 
+    /** How many agents work, in words, while the server can run no more. A server that runs no agents, or an older one, does not say how many it can run. */
+    private fun fullOf(state: JsonObject): String? = (state["places"] as? JsonObject)?.takeIf { it.value("of") != null && it.int("taken") >= it.int("of") }?.let { "${it.int("taken")} of ${it.int("of")} agents working" }
+
     private fun people(state: JsonObject, accounts: List<Account>): List<Person> {
+        val full = fullOf(state)
         val staff = state.list("staff").filter { it.text("status") != "retired" }
         val mine = state.text("me")
         val above = state.list("org").associate { it.text("slug") to it.textOrNull("reports_to") }
@@ -218,7 +223,8 @@ class LiveCompany private constructor(
                 role = s.list("positions").joinToString(", ") { it.text("title") },
                 kind = if (human) PersonKind.Human else PersonKind.Agent,
                 state = if (human) AgentState.Human else when (s.text("state")) {
-                    "working", "queued" -> AgentState.Working
+                    "queued" -> if (full == null) AgentState.Working else AgentState.Crowded
+                    "working" -> AgentState.Working
                     "needs_input" -> AgentState.NeedsInput
                     "failed" -> AgentState.Failed
                     "paused", "pausing", "held" -> AgentState.Paused
@@ -232,7 +238,7 @@ class LiveCompany private constructor(
                 reportsTo = manager(s),
                 account = accounts.firstOrNull { providers[it.name] == runtime }?.name,
                 model = model?.textOrNull("name"),
-                doing = (s["start_error"] as? JsonObject)?.textOrNull("reason") ?: s.textOrNull("now") ?: s.textOrNull("ticket_title"),
+                doing = (s["start_error"] as? JsonObject)?.textOrNull("reason") ?: full?.takeIf { !human && s.text("state") == "queued" }?.let { "Waiting for a free place ($it)" } ?: s.textOrNull("now") ?: s.textOrNull("ticket_title"),
                 tickets = listOfNotNull(s.textOrNull("ticket")),
                 prs = s.list("pr_links").map { it.text("number") },
                 warmth = (s["warmth"] as? JsonObject)?.let {
@@ -742,6 +748,7 @@ class LiveCompany private constructor(
         private const val REFRESH_MS = 5_000L
         private val UNDER_WAY = setOf("in progress", "review", "blocked")
         private const val MESSAGES_MS = 3_000L
+
         /** A prompt and the memories under it change seldom. */
         private const val CONTEXT_MS = 15_000L
         private val TIME = DateTimeFormatter.ofPattern("HH:mm")

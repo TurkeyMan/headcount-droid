@@ -4,7 +4,8 @@ package io.github.turkeyman.headcount.core.model
 enum class PersonKind { Human, Agent }
 
 /** What a person is doing, in the broadest terms. A human is always [Human]. */
-enum class AgentState { Working, NeedsInput, Stopped, Sleeping, Failed, Paused, Human, Retired }
+/** [Crowded] is one that is to start and waits for a free place, as the server runs only so many agents at a time. */
+enum class AgentState { Working, Crowded, NeedsInput, Stopped, Sleeping, Failed, Paused, Human, Retired }
 
 /** The colour a state is given: nothing for a state that needs none. */
 enum class Tone { None, Working, Waiting, Failed }
@@ -12,7 +13,7 @@ enum class Tone { None, Working, Waiting, Failed }
 val AgentState.tone: Tone
     get() = when (this) {
         AgentState.Working -> Tone.Working
-        AgentState.NeedsInput, AgentState.Paused -> Tone.Waiting
+        AgentState.NeedsInput, AgentState.Paused, AgentState.Crowded -> Tone.Waiting
         AgentState.Failed -> Tone.Failed
         else -> Tone.None
     }
@@ -20,6 +21,7 @@ val AgentState.tone: Tone
 val AgentState.words: String
     get() = when (this) {
         AgentState.Working -> "Working"
+        AgentState.Crowded -> "Waiting for a free place"
         AgentState.NeedsInput -> "Waiting on you"
         AgentState.Stopped -> "Stopped"
         AgentState.Sleeping -> "Asleep"

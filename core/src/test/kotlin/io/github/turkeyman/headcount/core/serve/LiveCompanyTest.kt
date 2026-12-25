@@ -75,6 +75,8 @@ class LiveCompanyTest {
     @Volatile private var ended = ""
     @Volatile private var endedFails = false
 
+    // Whether the server runs as many agents as it can, so that one who is to start has to wait.
+    @Volatile private var crowded = false
     private val state = """{"me":"manu",
       "decisions":[{"id":"D-7","kind":"decision","from":"@riley","ticket":"T-3","question":"Which way?","options":["Left","Right"],"status":"open","asked_at":"2026-01-01T10:00:00Z","card":"card-1","why_yours":"You own it","context":null}],
       "accounts":[{"name":"main","provider":"claude","windows":[{"key":"k","duration_ms":18000000,"label":"5-hour","used_pct":16.4,"resets_at":"2026-01-01T13:00:00+00:00"},{"key":"f","label":"Fable","used_pct":95,"resets_at":"2026-01-03T12:00:00+00:00"},{"key":"g","label":"Credit","used_pct":40,"resets_at":null}]}],
@@ -94,7 +96,7 @@ class LiveCompanyTest {
                 return when {
                     path == "/api/auth/login" -> ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}""")
                     path == "/api/auth/me" -> ok("""{"id":7}""")
-                    path == "/api/company/acme/state" -> ok(state)
+                    path == "/api/company/acme/state" -> ok(state.replace("{\"me\":", "{\"places\":{\"taken\":${if (crowded) 3 else 1},\"of\":3},\"me\":").let { if (crowded) it.replace("\"state\":\"sleeping\"", "\"state\":\"queued\"") else it })
                     path == "/api/company/acme/conversation-page?mode=mine&status=concluded&limit=40" -> if (endedFails) MockResponse().setResponseCode(500).setBody("""{"error":"Busy"}""") else ok("""{"rows":[$ended{"id":"C-2","title":"Naming","summary":"It is called Headcount.","members":["@manu","@ada","@morgan"]}],"hasMore":true,"nextCursor":"c 2"}""")
                     path == "/api/company/acme/conversation-page?mode=mine&status=concluded&limit=40&cursor=c%202" -> ok("""{"rows":[{"id":"C-1","title":"Old","summary":"","members":["@manu"]}],"hasMore":false,"nextCursor":null}""")
                     path == "/api/company/acme/conversation-page?mode=mine&status=open&limit=100" -> ok("""{"rows":[$later{"id":"C-5","title":"Planning","messages":3,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@morgan"]},{"id":"C-6","title":"@manu ↔ @design:alex","messages":2,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@design:alex"],"cross_company":true}]}""")
@@ -678,6 +680,17 @@ class LiveCompanyTest {
         val model = (form.folds.single().inputs.first() as Input.Choice).options.first { it.second == "gpt-sol on other" }.first
         form.run(start + mapOf("ticket" to "", "brief" to " Mind the tests ", "model" to model, "effort" to "high"))
         assertEquals("""{"position":"coder","brief":"Mind the tests","account":"other","model":"gpt-sol","effort":"high"}""", sent("worker_spawn"))
+    }
+
+    @Test fun `an agent who is to start waits for a free place only while the server says it runs all it can`() {
+        val roomy = open().snapshot.value
+        assertNull(roomy.full)
+        crowded = true
+        val full = open().snapshot.value
+        assertEquals("3 of 3 agents working", full.full)
+        val morgan = full.person("morgan")!!
+        assertEquals(listOf(AgentState.Crowded, "Waiting for a free place (3 of 3 agents working)"), listOf(morgan.state, morgan.doing))
+        assertEquals(AgentState.Working, full.person("ada")!!.state)
     }
 
     @Test fun `an agent's session is read oldest first and its activity newest first, and an image as its bytes`() = runBlocking {
