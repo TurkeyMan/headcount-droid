@@ -258,14 +258,19 @@ internal fun companyPages(client: ServeClient, company: String?, companyName: St
                 })))
         }
     }
-    val host = SettingsPage("host", "Server", "How it was started", "The options the host and the server run with. They are set where those are started, not here.") {
-        // The options are the server's own; one server gives them with a company's reads, another among what is the server's own.
-        val rows = (try { client.read(company, "settings") } catch (e: ServeRefused) { if (e.status == 404) client.ask("/api/serve/settings", JsonObject(emptyMap())) else throw e }).list("rows")
-        rows.map { it.text("group") }.distinct().map { group ->
+    // The options a server was started with, where it cannot change them while it runs. They are the server's own; one
+    // server gives them with a company's reads, another among what is the server's own, which [told] is where it was asked already.
+    suspend fun started(told: JsonElement?): List<Section> {
+        val rows = (told ?: try { client.read(company, "settings") } catch (e: ServeRefused) { if (e.status == 404) client.ask("/api/serve/settings", JsonObject(emptyMap())) else throw e }).list("rows")
+        return rows.map { it.text("group") }.distinct().map { group ->
             Section(group, fields = rows.filter { it.text("group") == group }.map { row ->
                 Field.Info(row.text("key"), row.text("observed").ifEmpty { row.text("default") }, listOf(row.text("description"), row.text("source"), row.text("applies")).filter { it.isNotEmpty() }.joinToString(" · "))
             })
         }
     }
-    return ofCompany + peoplePages(client, company) + ofServer + (if (admin) listOf(updates) else emptyList()) + host
+    val host = SettingsPage("host", "Server", "How it was started", "The options the host and the server run with. They are set where those are started, not here.") { started(null) }
+    // An administrator sees what the server runs with and may change it. That page says all the other does, and on a
+    // server that takes no changes while it runs it shows what the other would.
+    val running = ServerSettings({ path, body -> client.ask(path, body) }, started = { told -> if (told == null) host.load() else started(told) }).page
+    return ofCompany + peoplePages(client, company) + ofServer + (if (admin) listOf(updates, running) else listOf(host))
 }

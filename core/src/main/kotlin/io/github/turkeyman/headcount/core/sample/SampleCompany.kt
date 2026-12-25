@@ -85,6 +85,16 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
+import io.github.turkeyman.headcount.core.serve.ServerSettings
+import io.github.turkeyman.headcount.core.serve.ServeRefused
+import io.github.turkeyman.headcount.core.serve.ServeUnavailable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 class SampleCompany : Company {
     override val name = "Northwind Robotics"
@@ -295,6 +305,49 @@ class SampleCompany : Company {
     private val watches = MutableStateFlow(listOf(Row("1", "T-428", listOf("a ticket")), Row("2", "ticket.created", listOf("a kind of event", "Only Web, not yet assigned"))))
     private val tokens = MutableStateFlow(listOf(Row("1", "Nightly report", listOf("May read in every company you can open", "Starts hc_pat_4f2a…", "Expires 1 Mar 2027 · last used 6 h ago"))))
 
+    // What the sample's server runs with, kept as a server keeps it: what its file says, and what holds. A change that
+    // counts after a restart waits for one, and the restart takes it up.
+    private class Kept(val key: String, val about: String, val kind: String, val takes: String, val default: String? = null, var saved: String? = null, var value: String? = saved, val origin: String? = null,
+        val fixed: Boolean = false, val choices: List<String> = emptyList(), val least: Int? = null, val most: Int? = null) {
+        val waits get() = !fixed && takes == "restart" && saved != value
+    }
+    private val runs = listOf(
+        Kept("max_agents", "the most agent turns run at once", "number", "now", "100", "12", least = 1, most = 1000),
+        Kept("paused", "true starts with all agents paused until someone resumes them", "toggle", "restart", "false"),
+        Kept("model", "the Claude model sessions use when nothing names one", "text", "turn"),
+        Kept("codex_network", "off removes network access from Codex agents", "choice", "turn", "on", choices = listOf("on", "off")),
+        Kept("port", "the port answered on", "number", "restart", "4780", least = 0, most = 65535),
+        Kept("allowed_origins", "other origins whose pages may call the API, comma-separated and exact", "text", "now", value = "http://127.0.0.1:8765", origin = "environment"),
+        Kept("serve_home", "the folder holding companies.json and the sign-in database", "text", "restart", value = "D:\\Companies", origin = "command line", fixed = true),
+        Kept("codex_sandbox", "the sandbox Codex agents run in", "choice", "turn", "confined", fixed = true, choices = listOf("confined", "full")))
+    // Until when the sample's server is away, restarting.
+    private var away = 0L
+    private fun askServer(path: String, body: JsonObject): JsonElement {
+        if (System.currentTimeMillis() < away) throw ServeUnavailable("Could not reach Serve.")
+        if (path.endsWith("/restart")) {
+            if ((body["dry_run"] as? JsonPrimitive)?.content == "false") { away = System.currentTimeMillis() + 6_000; for (one in runs) if (one.waits) one.value = one.saved }
+            return buildJsonObject { put("interrupted", buildJsonArray { repeat(state.value.people.count { it.state == AgentState.Working }) { add(JsonObject(emptyMap())) } }) }
+        }
+        for ((key, to) in (body["changes"] as? JsonObject).orEmpty()) {
+            val one = runs.first { it.key == key }
+            val saved = (to as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+            if (saved != null && one.kind == "number" && saved.toIntOrNull()?.let { it >= one.least!! && it <= one.most!! } != true)
+                throw ServeRefused("\"$key\" must be a whole number from ${one.least} to ${one.most}, not \"$saved\".", 400)
+            one.saved = saved
+            if (one.takes != "restart") one.value = saved
+        }
+        return buildJsonObject {
+            put("file", "D:\\Headcount\\headcount.conf")
+            put("restart_needed", runs.any { it.waits })
+            put("settings", buildJsonArray { for (one in runs) add(buildJsonObject {
+                put("key", one.key); put("about", one.about); put("kind", one.kind); put("takes", one.takes); put("value", one.value); put("saved", one.saved); put("default", one.default)
+                put("from", one.origin ?: if (one.saved != null) "file" else "default"); put("editable", !one.fixed); put("restart_needed", one.waits)
+                put("choices", buildJsonArray { one.choices.forEach { add(JsonPrimitive(it)) } }); one.least?.let { put("least", it) }; one.most?.let { put("most", it) }
+            }) })
+        }
+    }
+    private val running = ServerSettings({ path, body -> askServer(path, body) })
+
     override fun settings(): List<SettingsPage> = listOf(
         SettingsPage("browsers", "Personal", "Signed-in browsers and apps", "Everywhere you are signed in. Signing one out ends it there at once.") {
             listOf(Section(fields = listOf(Field.Table("Browsers and apps", browsers.value, listOf(RowAction("Sign out", danger = true, confirm = "Sign this one out?") { row -> browsers.update { it - row } })))))
@@ -318,6 +371,7 @@ class SampleCompany : Company {
                     "hc_pat_sample_0000000000000000"
                 }, empty = "You have no tokens."))))
         },
+        running.page,
     )
 
     override suspend fun stoppages(): Stoppages = state.value.let { now ->

@@ -158,13 +158,15 @@ private fun ActionField(action: Field.Action, onChanged: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (action.help.isNotEmpty()) T(action.help, style = Hc.type.small, color = c.ink2, lines = 6)
         doing.refused?.let { Callout(Tone.Failed) { T(it, lines = 6) } }
-        if (asking && action.confirm != null) {
-            T(action.confirm!!, lines = 4)
+        if (asking && (action.confirm != null || action.asks != null)) {
+            // A question that depends on how things stand is asked of the company now, and nothing can be confirmed before it is known.
+            val question by produceState(if (action.asks == null) action.confirm else null, action) { action.asks?.let { value = it() } }
+            T(question ?: "Asking…", lines = 4, color = if (question == null) c.ink3 else c.ink)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button("Cancel", Modifier.weight(1f), enabled = !doing.busy) { asking = false; doing.refused = null }
-                Button(if (doing.busy) "Working…" else action.label, Modifier.weight(1f), primary = true, enabled = !doing.busy, onTap = run)
+                Button(if (doing.busy) "Working…" else action.label, Modifier.weight(1f), primary = true, enabled = !doing.busy && question != null, onTap = run)
             }
-        } else Button(if (doing.busy) "Working…" else action.label, Modifier.fillMaxWidth(), enabled = !doing.busy) { if (action.confirm != null) asking = true else run() }
+        } else Button(if (doing.busy) "Working…" else action.label, Modifier.fillMaxWidth(), enabled = !doing.busy) { if (action.confirm != null || action.asks != null) asking = true else run() }
     }
 }
 
