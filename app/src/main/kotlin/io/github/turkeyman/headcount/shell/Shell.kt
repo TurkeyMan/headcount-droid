@@ -101,7 +101,7 @@ import io.github.turkeyman.headcount.views.ViewScreen
 /** The icon that stands for a kind of thing in a tab or a row. */
 fun kindIcon(kind: Address.Kind?): String = when (kind) {
     Address.Kind.Chat -> "chats"; Address.Kind.Ticket -> "tickets"; Address.Kind.Pull -> "pull"
-    Address.Kind.Article -> "knowledge"; Address.Kind.Decision -> "decision"; Address.Kind.Stopped -> "rest"; Address.Kind.Cost -> "cost"; Address.Kind.Limits -> "gauge"; null -> "more"
+    Address.Kind.Article -> "knowledge"; Address.Kind.Decision -> "decision"; Address.Kind.Stopped -> "rest"; Address.Kind.Cost -> "cost"; Address.Kind.Limits -> "gauge"; Address.Kind.Notices -> "attention"; null -> "more"
 }
 
 private enum class Over { None, Search, Limits, Views, Settings }

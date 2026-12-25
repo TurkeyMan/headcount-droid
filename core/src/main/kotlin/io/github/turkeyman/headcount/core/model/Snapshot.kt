@@ -20,6 +20,8 @@ data class Snapshot(
     val full: String? = null,
     /** How many tickets are blocked and agents silent; null where the company does not say. */
     val stopped: Int? = null,
+    /** How many notices the reader has not read, older ones than those listed too; null where the company does not say. */
+    val unreadNotices: Int? = null,
     /** The pools workers can be started from. */
     val pools: List<Pool> = emptyList(),
     /** The reader's own handle. */
@@ -76,6 +78,7 @@ data class Snapshot(
                 val name = if (id == "all") null else if (id.startsWith("@")) person(id.drop(1))?.name ?: id else id.removePrefix("P:")
                 return Described(Address.Kind.Cost, name?.let { "Cost of $it" } ?: "Cost", name?.let { "Cost of $it" } ?: "Cost", "")
             }
+            Address.Kind.Notices -> return Described(Address.Kind.Notices, "Notices", "Notices", "")
             Address.Kind.Limits -> return Described(Address.Kind.Limits, "Limits over time", "Limits over time", "")
             null -> {}
         }

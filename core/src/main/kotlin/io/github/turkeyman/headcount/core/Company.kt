@@ -4,6 +4,7 @@ import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.Turn
 import io.github.turkeyman.headcount.core.model.Stoppages
 import io.github.turkeyman.headcount.core.model.Cost
+import io.github.turkeyman.headcount.core.model.Notice
 import io.github.turkeyman.headcount.core.model.Fullness
 import io.github.turkeyman.headcount.core.model.AgentContext
 import io.github.turkeyman.headcount.core.model.Article
@@ -127,6 +128,12 @@ interface Company {
 
     /** Where work is stopped and why agents stopped, as it is now. */
     suspend fun stoppages(): Stoppages
+
+    /** What was sent to the reader, the newest first: as many as the company lists, read or not. Reading them marks nothing. */
+    suspend fun notices(): List<Notice>
+
+    /** Marks every notice as read. */
+    suspend fun readNotices()
 
     /** What work has cost in the last [span] ("1h", "24h", "7d", "30d" or "all"): of "all" the company, "P:web", "@riley", "T-12" or "S-7". */
     suspend fun cost(of: String, span: String): Cost

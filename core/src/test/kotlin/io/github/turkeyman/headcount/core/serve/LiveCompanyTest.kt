@@ -3,6 +3,12 @@ package io.github.turkeyman.headcount.core.serve
 import io.github.turkeyman.headcount.core.ConcludedChats
 import io.github.turkeyman.headcount.core.TurnStop
 import io.github.turkeyman.headcount.core.Reread
+import io.github.turkeyman.headcount.core.NoticeList
+import io.github.turkeyman.headcount.core.MOST_UNREAD
+import io.github.turkeyman.headcount.core.NOTICES
+import io.github.turkeyman.headcount.core.noticesListed
+import io.github.turkeyman.headcount.core.noticesWaiting
+import io.github.turkeyman.headcount.core.model.Notice
 import io.github.turkeyman.headcount.core.model.Stoppages
 import io.github.turkeyman.headcount.core.handOverForm
 import io.github.turkeyman.headcount.core.handsOver
@@ -82,6 +88,11 @@ class LiveCompanyTest {
     // A chat that is made while the app is in use: it is not there at first.
     @Volatile private var later = ""
     @Volatile private var noWeeks = false
+    // Whether the notices were marked as read, whether the answer to that is lost, and whether they cannot be listed.
+    @Volatile private var marked = false
+    @Volatile private var markLost = false
+    @Volatile private var inboxFails = false
+    @Volatile private var inboxOdd = false
     @Volatile private var held: Pair<java.util.concurrent.CountDownLatch, Boolean>? = null
     // A chat that was concluded while the app is in use: it is not among them at first.
     @Volatile private var ended = ""
@@ -89,7 +100,7 @@ class LiveCompanyTest {
 
     // Whether the server runs as many agents as it can, so that one who is to start has to wait.
     @Volatile private var crowded = false
-    private val state = """{"me":"manu","stopped":2,
+    private val state = """{"me":"manu","stopped":2,"unread":3,
       "decisions":[{"id":"D-7","kind":"decision","from":"@riley","ticket":"T-3","question":"Which way?","options":["Left","Right"],"status":"open","asked_at":"2026-01-01T10:00:00Z","card":"card-1","why_yours":"You own it","context":null}],
       "accounts":[{"name":"main","provider":"claude","windows":[{"key":"k","duration_ms":18000000,"label":"5-hour","used_pct":16.4,"resets_at":"2026-01-01T13:00:00+00:00"},{"key":"f","label":"Fable","used_pct":95,"resets_at":"2026-01-03T12:00:00+00:00"},{"key":"g","label":"Credit","used_pct":40,"resets_at":null}]}],
       "org":[{"slug":"principal","reports_to":null},{"slug":"manager","reports_to":"principal"},{"slug":"vacant","reports_to":"manager"},{"slug":"coder","title":"Coder","kind":"worker","reports_to":"vacant"}],
@@ -140,11 +151,15 @@ class LiveCompanyTest {
                     path == "/api/company/acme/conversation-page?mode=mine&status=concluded&limit=40&cursor=c%202" -> ok("""{"rows":[{"id":"C-1","title":"Old","summary":"","members":["@manu"]}],"hasMore":false,"nextCursor":null}""")
                     path == "/api/company/acme/conversation-page?mode=mine&status=open&limit=100" -> ok("""{"rows":[$later{"id":"C-5","title":"Planning","messages":3,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@morgan"]},{"id":"C-6","title":"@manu ↔ @design:alex","messages":2,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@design:alex"],"cross_company":true}]}""")
                     path == "/api/company/acme/tickets" -> ok("""[{"ref":"T-3","title":"Build it","status":"in_progress","assignee":"@ada","now":"Half done","tags":["web"]}]""")
-                    path == "/api/company/acme/inbox" -> ok("""[
+                    path == "/api/company/acme/inbox/read" -> { posted += "inbox/read" to request.body.readUtf8(); marked = true; if (markLost) MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST) else ok("""{"ok":true}""") }
+                    path == "/api/company/acme/inbox" && inboxOdd -> ok("""{"ok":true}""")
+                    path == "/api/company/acme/inbox" && inboxFails -> MockResponse().setResponseCode(500).setBody("""{"error":"Busy"}""")
+                    path == "/api/company/acme/inbox" -> ok(("""[
                         {"id":3,"body":"@ada in C-5:91 \"Planning\": done","created_at":"2026-01-01T11:59:30Z","read":0,"type":"message.posted"},
                         {"id":2,"body":"@ada in C-5:90 \"Planning\": nearly","created_at":"2026-01-01T11:50:00Z","read":0,"type":"message.posted"},
                         {"id":1,"body":"@morgan signed off T-3","created_at":"2026-01-01T09:00:00Z","read":0,"type":"ticket.signed_off"},
-                        {"id":0,"body":"@ada in C-9:1 \"Old\": seen","created_at":"2026-01-01T08:00:00Z","read":1,"type":"message.posted"}]""")
+                        {"id":0,"body":"@ada in C-9:1 \"Old\": seen","created_at":"2026-01-01T08:00:00Z","read":1,"type":"message.posted"},
+                        {"id":-1,"body":"Our T-3 is yours to look at.","created_at":"2025-12-31T08:00:00Z","read":1,"urgent":1,"type":"notice.broadcast","cross_company":1,"origin":{"type":"conversation","id":9}}]""").let { if (marked) it.replace("\"read\":0", "\"read\":1") else it })
                     path == "/api/company/acme/staff/morgan" -> ok("""{"handle":"morgan","dm":"C-5"}""")
                     path == "/api/company/acme/staff/ada" -> ok("""{"handle":"ada","dm":null,"system_prompt":"You are Ada.\n\n## Rules\n\nBe brief and kind.","context":{"personal":[{"key":"k1","summary":"One"}],"positions":[{"slug":"coder","title":"Coder","notes":[{"key":"k2","summary":"Two"}]}],"projects":[{"slug":"web","name":"Web","notes":[]}]},"effort":null,"resolved":{"account":"main","model":"claude-opus-5"},"sessions":[{"id":"S-9","status":"running","turns":4,"cost_usd":1.5,"ticket":"T-3","model":"gpt-sol","created_at":"2026-01-01T10:00:00Z","switching":{"pending":{"model":"gpt-sol","account":"other"},"handover":null}},{"id":"S-8","status":"done","turns":2,"ticket":null,"imported":true}],"active":{"session":"S-9","account":"spare","model":"gpt-sol","effort":{"value":"high","levels":["low","high"],"default_effort":"low","override":"high"}}}""")
                     path == "/api/company/acme/memory?scope=coder&key=k2" -> ok("""{"key":"k2","value":"All of two","summary":"Two","updated_at":"2026-01-01T10:00:00Z","updated_by":"@morgan"}""")
@@ -730,6 +745,67 @@ class LiveCompanyTest {
         val morgan = full.person("morgan")!!
         assertEquals(listOf(AgentState.Crowded, "Waiting for a free place (3 of 3 agents working)"), listOf(morgan.state, morgan.doing))
         assertEquals(AgentState.Working, full.person("ada")!!.state)
+    }
+
+    @Test fun `what was sent to the reader is listed read or not, and is marked as read only when that is asked for`() = runBlocking {
+        val company = open()
+        posted.clear()
+        assertEquals(3, company.snapshot.value.unreadNotices)
+        assertEquals("Notices", company.snapshot.value.describe(Address.notices).title)
+        val list = NoticeList(company)
+        assertEquals(NoticeList.State(), list.state.value)
+        list.once()
+        val rows = list.state.value.rows!!
+        assertEquals(Notice("3", "@ada in C-5:91 \"Planning\": done", "just now", "11:59", false), rows.first())
+        // One that was announced to many, as urgent, from another company, out of a chat.
+        assertEquals(Notice("-1", "Our T-3 is yours to look at.", "28 h ago", "31 Dec 08:00", true, urgent = true, announced = true, afar = true, chat = "C-9"), rows.last())
+        // Its words name what is another company's, and open nothing; the chat it came out of is this company's own, and opens.
+        assertEquals(listOf(true, Address.chat("C-9")), rows.last().let { listOf(it.afar, it.opens) })
+        assertNull(rows.first().opens)
+        assertEquals(listOf(false, false, false, true, true), rows.map { it.read })
+        assertTrue(posted.isEmpty())
+        assertEquals(3 to "3 not read", noticesWaiting(rows, 3))
+        // The company counts older ones than it lists, and counts no further than it does.
+        assertEquals(7 to "7 not read", noticesWaiting(rows, 7))
+        assertEquals(MOST_UNREAD to "50 or more not read", noticesWaiting(rows, MOST_UNREAD))
+        assertEquals(0 to null, noticesWaiting(null, null))
+        assertEquals(rows.take(3) to null, noticesListed(rows, 3, unreadOnly = true))
+        assertEquals(rows to null, noticesListed(rows, 3, unreadOnly = false))
+
+        // A reading that fails leaves the list in place and says so; the count changing reads it again.
+        inboxFails = true
+        list.counts(3)
+        list.counts(4)
+        assertEquals(NoticeList.State(rows, "Busy"), list.state.value)
+        inboxFails = false
+        list.counts(4)
+        assertEquals("nothing is read again while the count stays", "Busy", list.state.value.failed)
+        list.counts(3)
+        assertEquals(NoticeList.State(rows), list.state.value)
+
+        // An answer that is no list is not taken for an empty one: the rows stay, and it is said that they are not up to date.
+        inboxOdd = true
+        list.once()
+        assertEquals(NoticeList.State(rows, "Serve sent something this app does not understand."), list.state.value)
+        inboxOdd = false
+        list.once()
+        assertEquals(NoticeList.State(rows), list.state.value)
+
+        // Marking them is sent once, and the list is read again. An answer that is lost is not called a refusal, and the list shows what came of it.
+        markLost = true
+        list.markRead()
+        assertEquals(listOf("inbox/read" to "{}"), posted.toList())
+        val after = list.state.value
+        assertEquals("The answer was lost, so it is not known whether they were marked as read.", after.refused)
+        assertEquals(listOf(false, emptyList<Boolean>()), listOf(after.busy, after.rows!!.filter { !it.read }.map { it.read }))
+        markLost = false
+        list.markRead()
+        assertEquals(listOf(2, null), listOf(posted.size, list.state.value.refused))
+        assertEquals(0 to "All read", noticesWaiting(after.rows, 0))
+        assertEquals(emptyList<Notice>() to "You have read them all.", noticesListed(after.rows!!, 0, unreadOnly = true))
+        assertEquals("You have read the latest 5. Older ones are not read yet, and are not listed here.", noticesListed(after.rows!!, 2, unreadOnly = true).second)
+        assertEquals("Nothing was sent to you yet.", noticesListed(emptyList(), 0, unreadOnly = false).second)
+        assertEquals("The latest 60.", noticesListed(List(NOTICES) { rows.last() }, 0, unreadOnly = false).second)
     }
 
     @Test fun `what work cost keeps money that was told apart from money that is estimated, and says what is missing`() = runBlocking {

@@ -51,6 +51,7 @@ import io.github.turkeyman.headcount.core.model.SilentAgent
 import io.github.turkeyman.headcount.core.model.StopWeek
 import io.github.turkeyman.headcount.core.model.Stoppages
 import io.github.turkeyman.headcount.core.model.Cost
+import io.github.turkeyman.headcount.core.model.Notice
 import io.github.turkeyman.headcount.core.model.Fullness
 import io.github.turkeyman.headcount.core.TeamWork
 import io.github.turkeyman.headcount.core.model.SessionRef
@@ -177,6 +178,7 @@ class LiveCompany private constructor(
             people = people,
             full = fullOf(state),
             stopped = state.value("stopped")?.content?.toIntOrNull(),
+            unreadNotices = state.value("unread")?.content?.toIntOrNull(),
             pools = state.list("org").filter { it.text("kind") == "worker" }.map { Pool(it.text("slug"), it.textOrNull("title") ?: it.text("slug")) },
             attention = decisions.map(::asked) + notices(inbox),
             decisions = decisions.map { Decision(it.text("id"), it.text("from").removePrefix("@"), it.textOrNull("ticket"), it.text("question"), it.strings("options"),
@@ -528,6 +530,14 @@ class LiveCompany private constructor(
             }.toList(),
             asked = tally(given["nudges"] as? JsonObject, ""), unanswered = tally(given["silents"] as? JsonObject, ""))
     }
+
+    // An answer that is no list is not an empty list: it is not understood, and what was listed before stays.
+    override suspend fun notices(): List<Notice> = (client.read(id, "inbox") as? JsonArray ?: throw ServeUnavailable("Serve sent something this app does not understand.")).filterIsInstance<JsonObject>().map { one ->
+        Notice(one.text("id"), one.text("body"), ago(one.text("created_at")), clock(one.text("created_at")), one.flag("read"), one.flag("urgent"), one.text("type") == "notice.broadcast", one.flag("cross_company"),
+            (one["origin"] as? JsonObject)?.takeIf { it.text("type") == "conversation" }?.let { "C-" + it.text("id") })
+    }
+
+    override suspend fun readNotices() { client.post(id, "inbox/read") }
 
     override suspend fun cost(of: String, span: String): Cost = costOf(client.read(id, burnPath(of, span)).obj(), zone)
 

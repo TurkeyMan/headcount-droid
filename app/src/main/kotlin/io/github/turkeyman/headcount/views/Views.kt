@@ -172,6 +172,7 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
                     Address.Kind.Stopped -> StoppedView(company, open)
                     Address.Kind.Cost -> CostView(company, address.id, open)
                     Address.Kind.Limits -> LimitsView(company, now)
+                    Address.Kind.Notices -> NoticesView(company, now, workspace, open)
                     null -> Missing(address)
                 }
             }

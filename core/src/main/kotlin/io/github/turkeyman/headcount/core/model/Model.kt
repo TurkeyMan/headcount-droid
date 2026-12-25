@@ -99,6 +99,17 @@ data class Stoppages(val blocked: List<BlockedTicket>, val silent: List<SilentAg
     val charted: Boolean get() = weeks.any { it.counts.isNotEmpty() }
 }
 
+/**
+ * Something sent to the reader: [whenAgo] is how long ago and [at] the time itself. One that was [announced] went to
+ * many at once. One from [afar] came from another company, and names people and tickets that are not ours to open.
+ * [chat] is the chat it came out of, where it came out of one. The company names that chat from its own records, so
+ * it is always one of this company's, also where the notice is from afar: a chat with another company is kept here too.
+ */
+data class Notice(val id: String, val text: String, val whenAgo: String, val at: String, val read: Boolean, val urgent: Boolean = false, val announced: Boolean = false, val afar: Boolean = false, val chat: String? = null) {
+    /** The chat to open from the notice, whatever its words may or may not open. */
+    val opens: Address? get() = chat?.let(Address::chat)
+}
+
 /** A pool that workers are started from: a role any number can hold for as long as their work lasts. */
 data class Pool(val id: String, val title: String)
 
