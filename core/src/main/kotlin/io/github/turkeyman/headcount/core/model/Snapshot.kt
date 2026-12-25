@@ -101,5 +101,6 @@ data class Snapshot(
     }
 }
 
-data class SearchHit(val address: Address, val title: String, val hint: String)
+/** Something search found. [detail] is a line of its text, where it was found by what is written in it. */
+data class SearchHit(val address: Address, val title: String, val hint: String, val detail: String = "")
 data class SearchGroup(val title: String, val hits: List<SearchHit>)

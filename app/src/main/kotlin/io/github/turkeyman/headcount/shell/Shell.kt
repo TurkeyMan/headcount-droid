@@ -50,6 +50,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import io.github.turkeyman.headcount.core.FIND_LEAST
+import io.github.turkeyman.headcount.core.FIND_WAIT_MS
+import io.github.turkeyman.headcount.core.Further
+import io.github.turkeyman.headcount.core.found
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -132,7 +137,7 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
 
         when (over) {
             Over.None -> {}
-            Over.Search -> Search(now, company.me.handle, onDismiss = { over = Over.None }) { over = Over.None; workspace.show(it) }
+            Over.Search -> Search(company, now, onDismiss = { over = Over.None }) { over = Over.None; workspace.show(it) }
             Over.Limits -> Sheet("Usage limits", { over = Over.None }) { LimitsDetail(now) { over = Over.None; workspace.show(Address.limits) } }
             Over.Views -> Sheet("Open", { over = Over.None }) { OpenViews(now, workspace) { over = Over.None } }
             Over.Settings -> Sheet("Settings", { over = Over.None }) { Settings(company, theme, onTheme, others, { over = Over.None; onSwitch(it) }, { over = Over.None; onSignInAgain() }, pages, { pageId = it.id }) { over = Over.None; onLeave() } }
@@ -348,7 +353,7 @@ private fun Settings(company: Company, theme: String, onTheme: (String) -> Unit,
 
 /** Search across everything that has a name. It covers the screen: it is never needed beside a conversation. */
 @Composable
-private fun Search(now: Snapshot, me: String, onDismiss: () -> Unit, onOpen: (Address) -> Unit) {
+private fun Search(company: Company, now: Snapshot, onDismiss: () -> Unit, onOpen: (Address) -> Unit) {
     val c = Hc.colors
     var query by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
@@ -360,19 +365,33 @@ private fun Search(now: Snapshot, me: String, onDismiss: () -> Unit, onOpen: (Ad
             Field(query, { query = it }, "", Modifier.weight(1f).focusRequester(focus), hint = "Search people, chats, tickets, articles", keyboard = KeyboardOptions(imeAction = ImeAction.Search))
         }
         Line(strong = true)
-        val groups = now.search(query, me)
+        // What the app already lists is found as it is typed. Once the typing stops the company looks through everything
+        // written, and what that finds comes under what is known here.
+        var further by remember { mutableStateOf(Further()) }
+        LaunchedEffect(query) {
+            further = Further(busy = query.trim().length >= FIND_LEAST)
+            if (!further.busy) return@LaunchedEffect
+            delay(FIND_WAIT_MS)
+            company.search(query).collect { further = it }
+        }
+        val groups = found(now.search(query, company.me.handle), further.groups)
         LazyColumn(Modifier.weight(1f)) {
-            if (query.isNotBlank() && groups.isEmpty()) item { T("Nothing found.", Modifier.padding(Dim.pad), color = c.ink3) }
+            if (query.isNotBlank() && groups.isEmpty() && !further.busy) item { T("Nothing found.", Modifier.padding(Dim.pad), color = c.ink3) }
             for (group in groups) {
                 item(key = group.title) { SectionTitle(group.title, group.hits.size) }
                 items(group.hits, key = { it.address.key }) { hit ->
                     Row(Modifier.fillMaxWidth().heightIn(min = Dim.row).tap { onOpen(hit.address) }.padding(horizontal = Dim.pad), verticalAlignment = Alignment.CenterVertically) {
                         Icon(kindIcon(hit.address.kind), c.ink2)
-                        T(hit.title, Modifier.weight(1f).padding(horizontal = 12.dp), Hc.type.strong)
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = if (hit.detail.isEmpty()) 0.dp else 8.dp)) {
+                            T(hit.title, style = Hc.type.strong)
+                            if (hit.detail.isNotEmpty()) T(hit.detail, style = Hc.type.small, color = c.ink2, lines = 2)
+                        }
                         T(hit.hint, Modifier.widthIn(max = 120.dp), Hc.type.small.copy(fontFamily = FontFamily.Monospace), c.ink3)
                     }
                 }
             }
+            if (further.busy) item(key = " looking") { T("Looking through everything written…", Modifier.padding(Dim.pad), color = c.ink3) }
+            else if (further.failed) item(key = " failed") { T("Could not look through everything written, so there may be more than this.", Modifier.padding(Dim.pad), color = c.failed, lines = 3) }
         }
     }
 }
