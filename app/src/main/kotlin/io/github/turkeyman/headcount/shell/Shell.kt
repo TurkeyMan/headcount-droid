@@ -189,6 +189,14 @@ private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, fai
         Box(Modifier.weight(1f)) { ModeList(mode, company, now, workspace) }
 
         // How much of each account is used matters when deciding who to put to work, so it stands under the team.
+        // That no more agents can start is said where the team is listed: those waiting start as others finish.
+        if (mode == Mode.Team) now.full?.let { full ->
+            Line()
+            Row(Modifier.fillMaxWidth().background(c.waitingSoft).padding(horizontal = Dim.pad, vertical = 8.dp).semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                T("No free place", style = Hc.type.small.copy(fontWeight = FontWeight.Bold))
+                T("· $full", Modifier.weight(1f), Hc.type.small, lines = 2)
+            }
+        }
         if (mode == Mode.Team && now.accounts.isNotEmpty()) LimitsStrip(now, onLimits)
         if (workspace.open.isNotEmpty()) Dock(now, workspace)
         ModeBar(mode, now.attention.size) { workspace.mode = it }

@@ -321,9 +321,9 @@ class SampleCompany : Company {
             val handle = "worker-" + (state.value.people.count { it.pool != null } + 1)
             val doing = ticket?.let { id -> state.value.tickets.firstOrNull { it.id == id }?.title } ?: brief.lineSequence().first()
             state.update { now ->
-                now.copy(people = now.people + Person(handle, handle.replaceFirstChar(Char::uppercase), now.pools.firstOrNull { it.id == position }?.title ?: position, PersonKind.Agent, AgentState.Working, now.me,
+                seated(now.copy(people = now.people + Person(handle, handle.replaceFirstChar(Char::uppercase), now.pools.firstOrNull { it.id == position }?.title ?: position, PersonKind.Agent, AgentState.Crowded, now.me,
                     doing = doing, tickets = listOfNotNull(ticket), pool = position, live = true),
-                    tickets = now.tickets.map { if (it.id == ticket) it.copy(assignee = handle, status = "in progress") else it })
+                    tickets = now.tickets.map { if (it.id == ticket) it.copy(assignee = handle, status = "in progress") else it }))
             }
             return handle
         }
@@ -339,7 +339,18 @@ class SampleCompany : Company {
         if (paused) it.copy(state = AgentState.Paused, doing = "Paused") else it.copy(state = AgentState.Stopped, doing = "Stopped: nothing assigned")
     }
 
-    private fun become(handle: String, how: (Person) -> Person) = state.update { now -> now.copy(people = now.people.map { if (it.handle == handle) how(it) else it }) }
+    private fun become(handle: String, how: (Person) -> Person) = state.update { now -> seated(now.copy(people = now.people.map { if (it.handle == handle) how(it) else it })) }
+
+    // This server has room for one more agent than worked when it was opened. One that is to start takes a free place
+    // if there is one, the longest waiting first; the rest wait, and the team is told that there is no place.
+    private val places = state.value.people.count { it.state == AgentState.Working } + 1
+
+    private fun seated(now: Snapshot): Snapshot {
+        var free = places - now.people.count { it.state == AgentState.Working }
+        val people = now.people.map { if (it.state == AgentState.Crowded && free-- > 0) it.copy(state = AgentState.Working, doing = it.doing?.substringBefore(WAITS)) else it }
+        val waits = people.any { it.state == AgentState.Crowded }
+        return now.copy(people = people.map { if (it.state == AgentState.Crowded && it.doing?.contains(WAITS) != true) it.copy(doing = it.doing.orEmpty() + WAITS) else it }, full = "$places of $places agents working".takeIf { waits })
+    }
 
     override suspend fun retire(handle: String) {
         val person = state.value.people.firstOrNull { it.handle == handle } ?: return
@@ -399,6 +410,8 @@ private fun people(): List<Person> = listOf(
 ) + crowd()
 
 private val CROWD = listOf("Nora", "Felix", "Iris", "Otto", "Lena", "Hugo", "Mira", "Theo", "Zoe", "Ravi", "Elsa", "Jonas", "Kira", "Milo", "Tess", "Abel", "Vera", "Luca")
+
+private const val WAITS = " · waiting for a free place"
 
 /** More agents, so the team is as full as a busy company's. Each is made the same way from its place in the list. */
 private fun crowd(): List<Person> {

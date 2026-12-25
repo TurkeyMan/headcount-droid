@@ -16,6 +16,8 @@ data class Snapshot(
     val models: List<ModelInfo> = emptyList(),
     /** Those who have retired, the latest first. They stand apart from the team and report to no one. */
     val retired: List<Person> = emptyList(),
+    /** How many agents work, in words, while the server can run no more and the next has to wait; else null. */
+    val full: String? = null,
     /** The pools workers can be started from. */
     val pools: List<Pool> = emptyList(),
     /** The reader's own handle. */
@@ -39,7 +41,7 @@ data class Snapshot(
 
     fun warmthOf(person: Person): Warmth? = if (person.kind != PersonKind.Agent) null else person.warmth ?: when (person.state) {
         AgentState.Working -> Warmth.Warm
-        AgentState.NeedsInput, AgentState.Paused -> Warmth.Unsure
+        AgentState.NeedsInput, AgentState.Paused, AgentState.Crowded -> Warmth.Unsure
         AgentState.Stopped, AgentState.Sleeping -> Warmth.Cold
         else -> Warmth.Unknown
     }

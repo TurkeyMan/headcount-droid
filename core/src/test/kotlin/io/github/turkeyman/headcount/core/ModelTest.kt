@@ -12,6 +12,7 @@ import io.github.turkeyman.headcount.core.model.effortNote
 import io.github.turkeyman.headcount.core.model.modelStrength
 import io.github.turkeyman.headcount.core.model.splitReferences
 import io.github.turkeyman.headcount.core.sample.SampleCompany
+import io.github.turkeyman.headcount.core.model.AgentState
 import io.github.turkeyman.headcount.core.serve.ServeAddress
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -44,6 +45,21 @@ class ModelTest {
         assertEquals("T-425", now.describe(Address.ticket("T-425")).short)
         assertEquals("#186", now.describe(Address.pull("186")).short)
         assertNull(now.describe(Address("ticket/T-9999")).kind)
+    }
+
+    @Test fun `a worker started on a full server waits for a free place, and takes the next that comes free`() = kotlinx.coroutines.runBlocking {
+        val company = SampleCompany()
+        fun of(handle: String) = company.snapshot.value.person(handle)!!
+        // There is room for one more.
+        val first = company.teamWork.start("coder", null, "Look at the build", null, null, null)!!
+        assertEquals(AgentState.Working to null, of(first).state to company.snapshot.value.full)
+        val second = company.teamWork.start("coder", null, "Look at the tests", null, null, null)!!
+        assertEquals(AgentState.Crowded, of(second).state)
+        assertEquals("Look at the tests · waiting for a free place", of(second).doing)
+        assertTrue(company.snapshot.value.full!!.endsWith("agents working"))
+        // The first is paused, and its place goes to the one that waits.
+        company.pause(first, true)
+        assertEquals(listOf(AgentState.Working, "Look at the tests", null), listOf(of(second).state, of(second).doing, company.snapshot.value.full))
     }
 
     @Test fun `the team is a tree under the reader`() {
