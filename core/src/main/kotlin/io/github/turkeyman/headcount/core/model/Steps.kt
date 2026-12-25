@@ -72,6 +72,35 @@ private val PULL = Regex("/pull/(\\d+)")
 private val PATCHED = Regex("^\\*\\*\\* (?:Add|Update|Delete) File: (.+)$", RegexOption.MULTILINE)
 private val MCP = Regex("^mcp__(.+?)__(.+)$")
 
+// A server may offer its actions in groups: `forge` told to take the action `pr_get`. Within its group an action goes by a
+// short name, which is mostly its own name without the start they share: group to (start, those named otherwise).
+private val GROUPS: Map<String, Pair<String, Map<String, String>>> = mapOf(
+    "ticket" to ("ticket_" to mapOf("link" to "link_add", "templates" to "template_list", "command_result" to "command_result_view", "finalisation_get" to "finalisation_metadata_get",
+        "finalisation_artifact" to "finalisation_artifact_record", "finalisation_plan" to "finalisation_plan_record", "finalisation_observation" to "finalisation_observation_record")),
+    "review" to ("review_" to emptyMap()), "worktree" to ("worktree_" to emptyMap()), "vault" to ("vault_" to emptyMap()), "memory" to ("context_" to emptyMap()),
+    "forge" to ("forge_" to mapOf("download" to "forge_artifact_download", "read_status" to "forge_artifact_status", "account_stage" to "forge_account_stage",
+        "project_repository_set" to "forge_project_repository_set")),
+    "conversation" to ("conv_" to mapOf("image" to "attachment_view")), "kb" to ("kb_" to mapOf("tags" to "tags_list", "query" to "knowledge_query")),
+    "project" to ("project_" to mapOf("milestone" to "milestone_set")),
+    "ask" to ("decision_" to mapOf("decision" to "ask_decision", "assistance" to "ask_assistance", "escalate" to "escalate")),
+    "notices" to ("" to mapOf("events" to "events_recent", "broadcast" to "broadcast_notice")),
+    "staff" to ("staff_" to mapOf("expertise" to "expertise_set", "accounts" to "account_list", "seat" to "seat_assign", "guidance_set" to "startup_guidance_set",
+        "guidance_backfill" to "startup_homes_backfill")),
+    "session" to ("session_" to mapOf("list" to "sessions_list", "summary" to "sessions_summary", "stoppages" to "stoppages")))
+// An action may go by its own name in a group too. These are the ones BARE does not know.
+private val OWN = setOf("issue_file", "code_ref_add", "code_ref_update", "code_ref_remove", "worker_spawn", "host_pause", "host_restart") + GROUPS.values.flatMap { it.second.values }
+
+/** What a call to a group gives its action: in `args`, beside the action, or in `args` as text. */
+private fun givenTo(call: JsonObject): JsonObject {
+    val inner = call["args"]
+    return JsonObject(call.filterKeys { it != "action" && it != "args" } + ((inner as? JsonObject) ?: inner?.words()?.let(::parsed)).orEmpty())
+}
+/** The own name of an action of a group. */
+private fun ownName(group: String, action: String): String {
+    val (start, others) = GROUPS.getValue(group)
+    return others[action] ?: if (action in OWN || '_' in action && BARE.matches(action)) action else start + action
+}
+
 private fun parsed(input: String): JsonObject? = try { Json.parseToJsonElement(input) as? JsonObject } catch (_: Exception) { null }
 private fun firstLine(text: String): String = text.trim().lineSequence().firstOrNull().orEmpty()
 private fun JsonElement?.present(): Boolean = this != null && this !is JsonNull && !(this is JsonPrimitive && this.isString && this.content.isEmpty())
@@ -102,11 +131,17 @@ private fun headcount(action: String, args: JsonObject?): StepIs.Headcount {
 
 /** Describes a step by the name of what was called and what it was given. */
 fun stepOf(name: String, input: String): StepIs {
-    val args = parsed(input)
+    var args = parsed(input)
     // One program runs its actions from a script it writes; the script is code, not arguments.
     if (name == "exec" && args == null) return StepIs.Script(input)
-    val known = HEADCOUNT.find(name)?.groupValues?.get(1) ?: name.takeIf { BARE.matches(it) }
+    var known = HEADCOUNT.find(name)?.groupValues?.get(1) ?: name.takeIf { BARE.matches(it) || it in GROUPS && args?.get("action").present() }
     if (known != null) {
+        val action = args?.get("action")?.words()
+        if (known in GROUPS && args != null && action != null) {
+            args = givenTo(args)
+            if (action == "help") return headcount(known, null).copy(label = "Look up how to use", subject = listOfNotNull(known, args["action"]?.takeIf { it.present() }?.let(::about)).joinToString(" "))
+            known = ownName(known, action)
+        }
         val text = args?.get("text")?.words()
         if (known == "status_update" && text != null) return StepIs.Status(args["ticket"]?.takeIf { it.present() }?.let(::about).orEmpty(), text)
         if (known == "rest_note" && args != null) return StepIs.Rest(
