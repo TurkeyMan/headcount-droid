@@ -7,6 +7,10 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import io.github.turkeyman.headcount.core.model.Address
+import io.github.turkeyman.headcount.core.settings.Field
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /** The lists of the navigator. Changing between them never changes what is open. */
 enum class Mode(val title: String, val icon: String) {
@@ -37,6 +41,23 @@ class Workspace(open: List<Address> = emptyList(), showing: Address? = null, tra
     val faces = mutableStateMapOf<String, String>()
     /** The post a link named in a chat, by the chat's address, until the chat has marked it and brought it into sight. */
     val pointed = mutableStateMapOf<String, String>()
+
+    /** The form that lies over everything until it is sent or given up. What is typed in it is not kept when the app is reclaimed. */
+    var form by mutableStateOf<Field.Form?>(null); private set
+    /** What could not be begun: what was wanted and why not, until it is put away. */
+    var refused by mutableStateOf<Pair<String, String>?>(null)
+    /** Counts the forms that did what they do, so a view that shows what one changed reads it again. */
+    var changes by mutableStateOf(0); private set
+
+    /** Shows the form [make] gives. Where what it begins from cannot be read, [failing] says what was wanted and the reason follows it. */
+    fun fill(scope: CoroutineScope, failing: String, make: suspend () -> Field.Form) {
+        scope.launch {
+            try { form = make() } catch (e: CancellationException) { throw e } catch (e: Exception) { refused = failing to (e.message ?: "The company did not answer.") }
+        }
+    }
+
+    /** Puts the form away; [done] says that it did something. */
+    fun formDone(done: Boolean) { form = null; if (done) changes++ }
 
     /** Opens what [named] names and shows it. A link to one post of a chat opens the chat and says which post is meant. */
     fun show(named: Address) {

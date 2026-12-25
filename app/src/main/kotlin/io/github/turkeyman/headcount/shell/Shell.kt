@@ -70,6 +70,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.ticketForm
+import androidx.compose.runtime.rememberCoroutineScope
 import io.github.turkeyman.headcount.core.serve.CompanyEntry
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.Snapshot
@@ -132,6 +134,10 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
             Over.Settings -> Sheet("Settings", { over = Over.None }) { Settings(company, theme, onTheme, others, { over = Over.None; onSwitch(it) }, { over = Over.None; onSignInAgain() }, pages, { pageId = it.id }) { over = Over.None; onLeave() } }
         }
         pages.firstOrNull { it.id == pageId }?.let { page -> SettingsPageScreen(page) { pageId = null } }
+        workspace.form?.let { form -> FormScreen(form) { done -> workspace.formDone(done) } }
+        workspace.refused?.let { (what, why) ->
+            Sheet(what, { workspace.refused = null }) { T(why, Modifier.padding(Dim.pad), lines = 8) }
+        }
     }
 }
 
@@ -149,6 +155,10 @@ private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, fai
                 // What was asked of the app and did not happen, such as going to another company, is said here in place of the name.
                 val wrong = failed ?: trouble
                 T(wrong ?: (company.name + if (company.isSample) " · sample, nothing is saved" else ""), style = Hc.type.tiny, color = if (wrong == null) c.ink3 else c.failed)
+            }
+            if (mode == Mode.Tickets) {
+                val scope = rememberCoroutineScope()
+                IconButton("plus", "New ticket") { workspace.fill(scope, "A ticket cannot be made now") { ticketForm(company, null) { made -> workspace.show(Address.ticket(made)) } } }
             }
             IconButton("search", "Search or jump to", onTap = onSearch)
             IconButton("settings", "Settings", onTap = onSettings)

@@ -167,7 +167,7 @@ class ServeSession(
     private suspend fun anonymous(path: String, body: String?) = send(path, if (body == null) "GET" else "POST", body, emptyMap(), null)
 
     private suspend fun send(path: String, method: String, body: String?, headers: Map<String, String>, held: Credentials?): ServeReply {
-        val request = Request.Builder().url(origin + path).method(method, body?.toRequestBody(JSON_TYPE) ?: if (method == "POST") "".toRequestBody(JSON_TYPE) else null)
+        val request = Request.Builder().url(origin + path).method(method, if (method == "POST") Once((body ?: "").toRequestBody(JSON_TYPE)) else body?.toRequestBody(JSON_TYPE))
         for ((name, value) in headers) request.header(name, value)
         if (held != null) request.header("Authorization", "Bearer " + held.token)
         val reply = try { http.newCall(request.build()).await() } catch (e: IOException) { throw ServeUnavailable("Could not reach Serve at $origin.", e) }
@@ -180,6 +180,18 @@ class ServeSession(
 
     private fun errorText(reply: ServeReply): String =
         try { (json.parseToJsonElement(reply.body) as JsonObject)["error"]!!.jsonPrimitive.content } catch (_: Exception) { "HTTP ${reply.status}" }
+}
+
+/**
+ * What is posted, written once. Left to itself the client sends a request again when the connection fails under it,
+ * or when the answer asks for another try, and either would make a change twice that Serve had already taken. A body
+ * that can be written only once is never sent again.
+ */
+private class Once(private val body: okhttp3.RequestBody) : okhttp3.RequestBody() {
+    override fun contentType() = body.contentType()
+    override fun contentLength() = body.contentLength()
+    override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+    override fun isOneShot() = true
 }
 
 internal suspend fun Call.await(): ServeReply = suspendCancellableCoroutine { continuation ->

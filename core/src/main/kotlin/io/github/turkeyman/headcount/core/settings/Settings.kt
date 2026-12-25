@@ -30,9 +30,22 @@ sealed interface Field {
      * Values to fill in and send. [run] is given what was filled in, by the key of each input, and throws with the
      * reason where the change is refused. What it gives back is shown once, in full, until the page is left: for
      * something that cannot be read again, such as a new token. Null where there is nothing to show.
+     *
+     * What is seldom filled in stands in [folds], each behind a line that unfolds. [other] is something else to do
+     * in place of sending the form, such as removing what the form changes.
      */
-    class Form(val label: String, val inputs: List<Input>, val submit: String = "Save", val about: String = "", val run: suspend (Map<String, String>) -> String?) : Field
+    class Form(val label: String, val inputs: List<Input>, val submit: String = "Save", val about: String = "", val folds: List<Fold> = emptyList(), val other: Action? = null,
+        val run: suspend (Map<String, String>) -> String?) : Field {
+        /** Every input, folded or not. */
+        val all: List<Input> get() = inputs + folds.flatMap { it.inputs }
+
+        /** Those of [values] that are no longer what the form opened with. */
+        fun changed(values: Map<String, String>): Map<String, String> = all.filter { (values[it.key] ?: it.start) != it.start }.associate { it.key to values.getValue(it.key) }
+    }
 }
+
+/** Inputs of a form that stay out of sight until their [title] is tapped. */
+class Fold(val title: String, val inputs: List<Input>)
 
 /** One thing in a table: its name, and what else there is to know of it, a fact to a line. */
 data class Row(val id: String, val title: String, val lines: List<String> = emptyList())
@@ -45,8 +58,11 @@ sealed interface Input {
     val label: String
     val help: String
 
-    /** Words. [secret] hides them as they are typed; [long] gives room for several lines. */
-    data class Text(override val key: String, override val label: String, override val help: String = "", val value: String = "", val secret: Boolean = false, val long: Boolean = false) : Input
+    /** What the input holds when its form opens, as it is sent. */
+    val start: String get() = when (this) { is Text -> value; is Choice -> value; is Toggle -> value.toString() }
+
+    /** Words. [secret] hides them as they are typed; [long] gives room for several lines; where [max] is given, no more letters than that are taken. */
+    data class Text(override val key: String, override val label: String, override val help: String = "", val value: String = "", val secret: Boolean = false, val long: Boolean = false, val max: Int = 0) : Input
 
     /** One of several, each a value and the words shown for it. */
     data class Choice(override val key: String, override val label: String, val options: List<Pair<String, String>>, val value: String = "", override val help: String = "") : Input

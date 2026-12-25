@@ -29,6 +29,9 @@ import io.github.turkeyman.headcount.core.model.RecordEntry
 import io.github.turkeyman.headcount.core.settings.SettingsPage
 import io.github.turkeyman.headcount.core.model.ReviewRound
 import io.github.turkeyman.headcount.core.model.TicketLink
+import io.github.turkeyman.headcount.core.model.CodeRef
+import io.github.turkeyman.headcount.core.TicketWork
+import io.github.turkeyman.headcount.core.tagsOf
 import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.core.model.Talk
 import io.github.turkeyman.headcount.core.model.SessionRef
@@ -479,8 +482,10 @@ class LiveCompany private constructor(
             brief = t.textOrNull("brief").orEmpty(),
             items = t.list("items").mapNotNull { item ->
                 val kind = when (item.text("kind")) { "scope" -> ItemKind.Scope; "risk" -> ItemKind.Risk; "consideration" -> ItemKind.Consideration; "check" -> ItemKind.Check; else -> return@mapNotNull null }
-                TicketItem(kind, item.text("text"), when (item.text("state")) { "done" -> ItemState.Done; "struck" -> ItemState.Struck; else -> ItemState.Open }, item.textOrNull("outcome"))
+                TicketItem(kind, item.text("text"), when (item.text("state")) { "done" -> ItemState.Done; "struck" -> ItemState.Struck; else -> ItemState.Open }, item.textOrNull("outcome"), item.text("id"))
             },
+            code = t.list("code_refs").map { CodeRef(it.text("id"), it.int("version"), it.textOrNull("repo_url"), it.textOrNull("local_path"), it.textOrNull("branch"), it.textOrNull("base_ref"), it.textOrNull("pr_url"), it.textOrNull("title")) },
+            mayCode = t.flag("can_edit_code_refs"),
             prs = t.list("code_refs").mapNotNull { PULL.find(it.textOrNull("pr_url").orEmpty())?.groupValues?.get(1) },
             dependsOn = t.list("depends_on").map { it.text("ref") },
             waiting = waitingOn(t.text("ref"), t.textOrNull("assignee")?.removePrefix("@")),
@@ -497,6 +502,46 @@ class LiveCompany private constructor(
                     review.list("criteria").map { "${it.text("id")}: ${it.text("text")}" })
             },
         )
+    }
+
+    override val ticketWork = object : TicketWork {
+        /** A number where the company numbers a thing, so it is sent as one. */
+        private fun named(id: String): JsonPrimitive = id.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(id)
+        private fun sent(given: Map<String, String?>) = buildJsonObject {
+            for ((key, value) in given) if (key == "tags") put(key, buildJsonArray { for (tag in tagsOf(value.orEmpty())) add(JsonPrimitive(tag)) }) else put(key, value)
+        }
+
+        override suspend fun projects(): List<Pair<String, String>> = client.read(id, "projects").let { (it as? JsonObject)?.list("projects") ?: (it as? JsonArray).orEmpty().filterIsInstance<JsonObject>() }
+            .map { it.text("slug") to it.text("name") }
+
+        override suspend fun read(id: String): Map<String, String> {
+            val t = client.read(this@LiveCompany.id, "ticket/$id").obj()
+            return listOf("title", "now", "status", "priority", "brief", "result", "label", "kind", "due_at").associateWith { t.text(it) } + mapOf(
+                "assignee" to t.text("assignee").removePrefix("@"), "owner" to t.text("owner").removePrefix("@"), "project" to t.text("project").removePrefix("P:"),
+                "tags" to t.strings("tags").joinToString(", "), "issue_url" to (t["forge_issue"] as? JsonObject)?.text("issue_url").orEmpty(), "may_code" to t.flag("can_edit_code_refs").toString())
+        }
+
+        override suspend fun create(fields: Map<String, String>, items: List<Pair<String, String>>): String? {
+            val said = client.run(id, "ticket_create", JsonObject(sent(fields) + ("items" to buildJsonArray { for ((kind, text) in items) add(buildJsonObject { put("kind", kind); put("text", text) }) })))
+            return (said as? JsonPrimitive)?.content?.let { Regex("^T-\\d+").find(it)?.value }
+        }
+
+        override suspend fun change(id: String, fields: Map<String, String>) { client.run(this@LiveCompany.id, "ticket_update", JsonObject(mapOf("ticket" to JsonPrimitive(id)) + sent(fields))) }
+
+        override suspend fun addItem(ticket: String, kind: String, text: String, reason: String) {
+            client.run(id, "item_add", buildJsonObject { put("on", ticket); put("kind", kind); put("text", text); if (reason.isNotEmpty()) put("reason", reason) })
+        }
+
+        override suspend fun setItem(ticket: String, item: String, changes: Map<String, String>) { client.run(id, "item_set", JsonObject(mapOf("item" to named(item)) + sent(changes))) }
+
+        override suspend fun saveCode(ticket: String, code: CodeRef?, fields: Map<String, String?>) {
+            if (code == null) client.run(id, "code_ref_add", JsonObject(mapOf("ticket" to JsonPrimitive(ticket)) + sent(fields)))
+            else client.run(id, "code_ref_update", JsonObject(mapOf("ticket" to JsonPrimitive(ticket), "reference" to named(code.id), "version" to JsonPrimitive(code.version)) + sent(fields)))
+        }
+
+        override suspend fun removeCode(ticket: String, code: CodeRef) {
+            client.run(id, "code_ref_remove", buildJsonObject { put("ticket", ticket); put("reference", named(code.id)); put("version", code.version) })
+        }
     }
 
     override suspend fun article(slug: String): Article? {
