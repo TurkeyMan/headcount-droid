@@ -222,6 +222,8 @@ class LiveCompanyTest {
                         if (tool == "ticket_update" && "\"cancelled\"" in posted.last().second) return MockResponse().setResponseCode(503).setHeader("Retry-After", "0").setBody("""{"error":"Busy"}""")
                         // Serve takes this one and its answer never arrives.
                         if (tool == "ticket_update" && "\"blocked\"" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                        // Serve takes this message in and its answer never arrives.
+                        if (tool == "conv_post" && "never answered" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
                         ok(if (tool == "worker_spawn") """{"ok":true,"result":{"worker":"@w1","session":"S-12"}}""" else if (tool == "ticket_create") """{"ok":true,"result":"T-9 created and assigned to @ada."}""" else if (tool == "conv_open" && "\"title\"" in posted.last().second) """{"ok":true,"result":"Opened C-12 with @ada, @morgan."}""" else if (tool == "item_set" && "\"reason\"" !in posted.last().second) """{"ok":false,"error":"Say why: @ada works on this."}""" else if (tool == "subscriptions") """{"ok":true,"result":[{"id":4,"target_type":"ticket","target":"T-3","project":null,"unassigned_only":0}]}""" else if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
                     }
                     else -> MockResponse().setResponseCode(404).setBody("""{"error":"Not found"}""")
@@ -514,6 +516,19 @@ class LiveCompanyTest {
         assertEquals("[]", criteriaOf("  \n").toString())
         assertThrows(IllegalArgumentException::class.java) { criteriaOf("Something with no name") }
         assertThrows(IllegalArgumentException::class.java) { criteriaOf("empty-one:\nnext-one: has words") }
+    }
+    @Test fun `a message the company took in and never answered comes back as unsent text to check first, not as one refused`() = runBlocking {
+        val company = open()
+        posted.clear()
+        val unsent = io.github.turkeyman.headcount.core.Unsent()
+        val says = "This may not have been sent. Check the chat before sending it again."
+        val failure = try { unsent.send("chat/C-5", "never answered", says) { company.post(Address.chat("C-5"), "never answered") }; null } catch (e: Exception) { e }
+        assertTrue("$failure", failure is ServeUnavailable)
+        assertFalse(io.github.turkeyman.headcount.core.Unsent.refused(failure!!))
+        // The company has the message, which is why it must not be sent again unseen.
+        assertEquals(listOf("conv_post" to """{"conversation":"C-5","message":"never answered"}"""), posted.toList())
+        assertEquals(mapOf("chat/C-5" to "never answered"), unsent.drafts)
+        assertEquals(mapOf("chat/C-5" to says), unsent.doubts)
     }
     @Test fun `a message goes to the conversation shared with a person, or opens one`() = runBlocking {
         val company = open()

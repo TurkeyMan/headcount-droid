@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
+import io.github.turkeyman.headcount.core.Unsent
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.settings.Field
 import kotlinx.coroutines.CancellationException
@@ -27,15 +28,35 @@ enum class Mode(val title: String, val icon: String) {
  * Back retraces: from a view to the one it was opened from, and at last to the navigator. It never closes a view
  * and never discards a draft; only the close button does that.
  */
-class Workspace(open: List<Address> = emptyList(), showing: Address? = null, trail: List<Address?> = emptyList(), mode: Mode = Mode.Attention, drafts: Map<String, String> = emptyMap()) {
+class Workspace(open: List<Address> = emptyList(), showing: Address? = null, trail: List<Address?> = emptyList(), mode: Mode = Mode.Attention, private val unsent: Unsent = Unsent()) {
     var mode by mutableStateOf(mode)
     /** The open views, in the order they were opened. The order does not change as they are used, so a tab stays where it was. */
     var open by mutableStateOf(open); private set
     var showing by mutableStateOf(showing); private set
     /** What was showing before each step forward; null stands for the navigator. */
     private var trail by mutableStateOf(trail)
-    /** What has been typed and not sent, by address. */
-    val drafts = mutableStateMapOf<String, String>().apply { putAll(drafts) }
+    /**
+     * What has been typed and not sent, by what it was typed for, as [unsent] holds it: that keeps it on the device, so
+     * that it is there again after the app was closed. It is read here and changed through [typed] and [send].
+     */
+    val drafts = mutableStateMapOf<String, String>().apply { putAll(unsent.drafts) }
+    /** The warning that stands with unsent text that may have been sent as the app went, by what it was typed for. */
+    val doubts = mutableStateMapOf<String, String>().apply { putAll(unsent.doubts) }
+    /** Shows what [unsent] now holds for [key]. */
+    private fun shown(key: String) {
+        unsent.drafts[key].let { if (it == null) drafts.remove(key) else drafts[key] = it }
+        unsent.doubts[key].let { if (it == null) doubts.remove(key) else doubts[key] = it }
+    }
+
+    /** [text] is what is now typed for [key]. */
+    fun typed(key: String, text: String) { unsent.typed(key, text); shown(key) }
+
+    /**
+     * Sends what was typed for [key] by [act], as [Unsent.send] does: refused, [text] is typed again; with no word of
+     * how it went, it comes back with the warning [says].
+     */
+    suspend fun <T> send(key: String, text: String, says: String, whole: Boolean = false, act: suspend () -> T): T =
+        try { unsent.send(key, text, says, whole) { shown(key); act() } } finally { shown(key) }
 
     /** Which face of a view was last chosen, by address: an agent's chat, session or context. Kept while the app is open. */
     val faces = mutableStateMapOf<String, String>()
@@ -102,16 +123,17 @@ class Workspace(open: List<Address> = emptyList(), showing: Address? = null, tra
         private const val MAX_TRAIL = 32
         private const val NONE = ""
 
-        /** Saved across rotation and the system reclaiming the app: what was open comes back, drafts included. */
-        val Saver: Saver<Workspace, Any> = listSaver(
-            save = { w -> listOf(w.open.map { it.key }, w.showing?.key ?: NONE, w.trail.map { it?.key ?: NONE }, w.mode.name, w.drafts.keys.toList(), w.drafts.values.toList()) },
+        /**
+         * Saved across rotation and the system reclaiming the app: what was open comes back. What was typed is not saved
+         * here: [unsent] keeps it, and outlives the app being closed too.
+         */
+        fun saver(unsent: Unsent): Saver<Workspace, Any> = listSaver(
+            save = { w -> listOf(w.open.map { it.key }, w.showing?.key ?: NONE, w.trail.map { it?.key ?: NONE }, w.mode.name) },
             restore = { saved ->
                 @Suppress("UNCHECKED_CAST")
                 val strings = saved as List<Any>
-                val keys = strings[4] as List<String>
-                val values = strings[5] as List<String>
                 Workspace((strings[0] as List<String>).map(::Address), (strings[1] as String).takeIf { it != NONE }?.let(::Address),
-                    (strings[2] as List<String>).map { key -> key.takeIf { it != NONE }?.let(::Address) }, Mode.valueOf(strings[3] as String), keys.zip(values).toMap())
+                    (strings[2] as List<String>).map { key -> key.takeIf { it != NONE }?.let(::Address) }, Mode.valueOf(strings[3] as String), unsent)
             },
         )
     }
