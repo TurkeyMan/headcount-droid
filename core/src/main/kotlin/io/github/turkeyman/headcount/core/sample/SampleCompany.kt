@@ -45,6 +45,9 @@ import io.github.turkeyman.headcount.core.settings.Section
 import io.github.turkeyman.headcount.core.settings.SettingsPage
 import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.core.model.Talk
+import io.github.turkeyman.headcount.core.model.Turn
+import io.github.turkeyman.headcount.core.model.Pool
+import io.github.turkeyman.headcount.core.TeamWork
 import io.github.turkeyman.headcount.core.model.SessionRef
 import io.github.turkeyman.headcount.core.model.noticeOf
 import io.github.turkeyman.headcount.core.model.SessionRecord
@@ -74,7 +77,7 @@ class SampleCompany : Company {
     override val isSample = true
     override val me = Person("manu", "Manu", "Director", PersonKind.Human, AgentState.Human, null)
 
-    private val state = MutableStateFlow(Snapshot(people(), ATTENTION, DECISIONS, CHATS, tickets(), ARTICLES, pulls(), ACCOUNTS, MODELS, me = "manu",
+    private val state = MutableStateFlow(Snapshot(people(), ATTENTION, DECISIONS, CHATS, tickets(), ARTICLES, pulls(), ACCOUNTS, MODELS, me = "manu", pools = listOf(Pool("coder", "Coder"), Pool("reviewer", "Reviewer")),
         retired = listOf(Person("wren", "Wren", "Coder", PersonKind.Agent, AgentState.Retired, null, doing = "Finished 3 d ago"), Person("ezra", "Ezra", "Reviewer", PersonKind.Agent, AgentState.Retired, null, doing = "Retired by a person last week"))))
     override val snapshot: StateFlow<Snapshot> = state.asStateFlow()
     override val trouble: StateFlow<String?> = MutableStateFlow(null)
@@ -303,6 +306,41 @@ class SampleCompany : Company {
         },
     )
 
+    override val teamWork = object : TeamWork {
+        override suspend fun models(): List<Triple<String, String, String>> = listOf(Triple("Claude Max · work", "opus-5-5", "Opus 5.5"), Triple("Claude Max · work", "sonnet-5", "Sonnet 5"), Triple("ChatGPT Pro", "gpt-sol", "Sol"))
+
+        // The work goes along at once here, where a company waits for the brief to arrive.
+        override suspend fun handOver(handle: String, to: String, note: String) {
+            val from = state.value.people.firstOrNull { it.handle == handle } ?: return
+            become(to) { it.copy(tickets = (it.tickets + from.tickets).distinct()) }
+            become(handle) { it.copy(tickets = emptyList()) }
+            retire(handle)
+        }
+
+        override suspend fun start(position: String, ticket: String?, brief: String, account: String?, model: String?, effort: String?): String? {
+            val handle = "worker-" + (state.value.people.count { it.pool != null } + 1)
+            val doing = ticket?.let { id -> state.value.tickets.firstOrNull { it.id == id }?.title } ?: brief.lineSequence().first()
+            state.update { now ->
+                now.copy(people = now.people + Person(handle, handle.replaceFirstChar(Char::uppercase), now.pools.firstOrNull { it.id == position }?.title ?: position, PersonKind.Agent, AgentState.Working, now.me,
+                    doing = doing, tickets = listOfNotNull(ticket), pool = position, live = true),
+                    tickets = now.tickets.map { if (it.id == ticket) it.copy(assignee = handle, status = "in progress") else it })
+            }
+            return handle
+        }
+    }
+
+    override fun turn(handle: String): Flow<Turn?> = state.map { now -> now.people.firstOrNull { it.handle == handle && it.state == AgentState.Working }?.let { Turn(handle, handle) } }
+
+    override suspend fun stop(turn: Turn) = become(turn.of) { it.copy(state = AgentState.Stopped, doing = "Stopped: its turn was stopped") }
+
+    override fun isStopping(turn: Turn): Boolean = false
+
+    override suspend fun pause(handle: String, paused: Boolean, now: Boolean) = become(handle) {
+        if (paused) it.copy(state = AgentState.Paused, doing = "Paused") else it.copy(state = AgentState.Stopped, doing = "Stopped: nothing assigned")
+    }
+
+    private fun become(handle: String, how: (Person) -> Person) = state.update { now -> now.copy(people = now.people.map { if (it.handle == handle) how(it) else it }) }
+
     override suspend fun retire(handle: String) {
         val person = state.value.people.firstOrNull { it.handle == handle } ?: return
         if (person.tickets.isNotEmpty()) throw IllegalStateException("@$handle still holds ${person.tickets.joinToString(", ")}. Reassign or finish it first.")
@@ -340,7 +378,9 @@ class SampleCompany : Company {
 
 private fun agent(handle: String, name: String, role: String, state: AgentState, reportsTo: String, account: String, model: String, effort: Effort, doing: String,
                   tickets: List<String> = emptyList(), prs: List<String> = emptyList(), unread: Int = 0, warmth: Warmth? = null) =
-    Person(handle, name, role, PersonKind.Agent, state, reportsTo, unread, account, model, effort, doing, tickets, prs, warmth)
+    // Coders and reviewers are workers from a pool; the rest hold standing roles. Those at work have a live session.
+    Person(handle, name, role, PersonKind.Agent, state, reportsTo, unread, account, model, effort, doing, tickets, prs, warmth,
+        pool = role.lowercase().takeIf { it == "coder" || it == "reviewer" }, live = state == AgentState.Working || state == AgentState.NeedsInput)
 
 private const val WORK = "Claude Max · work"
 private const val SPARE = "Claude Max · spare"

@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.pauseWays
 import io.github.turkeyman.headcount.core.model.AgentState
 import io.github.turkeyman.headcount.core.model.Person
 import io.github.turkeyman.headcount.core.model.Tone
@@ -36,7 +37,7 @@ private class Act(val id: String, val title: String, val asks: String, val does:
  * put away; `gone` is true where the agent was deleted and its view has nothing left to show.
  */
 @Composable
-fun Standing(company: Company, person: Person, onDone: (gone: Boolean) -> Unit) {
+fun Standing(company: Company, person: Person, onHandOver: (() -> Unit)? = null, onDone: (gone: Boolean) -> Unit) {
     val c = Hc.colors
     val scope = rememberCoroutineScope()
     val retired = person.state == AgentState.Retired
@@ -82,6 +83,16 @@ fun Standing(company: Company, person: Person, onDone: (gone: Boolean) -> Unit) 
             }
             else -> {
                 T(if (retired) "${person.name} has retired. ${person.doing.orEmpty()}" else "${person.name} is on the team.", style = Hc.type.small, color = c.ink2, lines = 2)
+                refused?.let { Callout(Tone.Failed) { T(it, lines = 6) } }
+                // Pausing is undone as easily as it is done, so it is not asked about first.
+                for (way in pauseWays(company, person)) Button(if (busy) "Working…" else way.label, Modifier.fillMaxWidth(), enabled = !busy) {
+                    busy = true; refused = null
+                    scope.launch {
+                        refused = way.attempt(); if (refused == null) onDone(false)
+                        busy = false
+                    }
+                }
+                if (onHandOver != null) Button("Hand over their work…", Modifier.fillMaxWidth(), enabled = !busy, onTap = onHandOver)
                 for (act in acts) Button(act.title, Modifier.fillMaxWidth()) { asking = act }
             }
         }

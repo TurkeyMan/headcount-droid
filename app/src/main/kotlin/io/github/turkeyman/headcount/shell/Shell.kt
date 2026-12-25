@@ -72,6 +72,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.turkeyman.headcount.core.Company
 import io.github.turkeyman.headcount.core.ticketForm
 import io.github.turkeyman.headcount.core.newChatForm
+import io.github.turkeyman.headcount.core.workerForm
 import androidx.compose.runtime.rememberCoroutineScope
 import io.github.turkeyman.headcount.core.serve.CompanyEntry
 import io.github.turkeyman.headcount.core.model.Address
@@ -156,6 +157,10 @@ private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, fai
                 // What was asked of the app and did not happen, such as going to another company, is said here in place of the name.
                 val wrong = failed ?: trouble
                 T(wrong ?: (company.name + if (company.isSample) " · sample, nothing is saved" else ""), style = Hc.type.tiny, color = if (wrong == null) c.ink3 else c.failed)
+            }
+            if (mode == Mode.Team && now.pools.isNotEmpty()) {
+                val scope = rememberCoroutineScope()
+                IconButton("plus", "Start a worker") { workspace.fill(scope, "No worker can be started now") { workerForm(company) { made -> workspace.show(Address.chatWith(made)) } } }
             }
             if (mode == Mode.Chats) {
                 val scope = rememberCoroutineScope()

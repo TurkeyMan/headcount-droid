@@ -1,6 +1,7 @@
 package io.github.turkeyman.headcount.core
 
 import io.github.turkeyman.headcount.core.model.Address
+import io.github.turkeyman.headcount.core.model.Turn
 import io.github.turkeyman.headcount.core.model.AgentContext
 import io.github.turkeyman.headcount.core.model.Article
 import io.github.turkeyman.headcount.core.model.LogEntry
@@ -104,6 +105,25 @@ interface Company {
 
     /** The pages of settings this person may open, in the order they are listed. */
     fun settings(): List<SettingsPage>
+
+    /** The turn [handle] is in, or null, as often as that changes. */
+    fun turn(handle: String): Flow<Turn?>
+
+    /**
+     * Stops [turn] at once, maybe midway through a step, and no later one. The agent is not paused: it carries on
+     * with its next message. Returns once the company has taken it up; whether the turn then ended by that or by
+     * itself is not known.
+     */
+    suspend fun stop(turn: Turn)
+
+    /** Whether [turn] is being stopped, or asked to be, here or elsewhere. One the company took up stays so until that turn has ended. */
+    fun isStopping(turn: Turn): Boolean
+
+    /** Pauses an agent, or lets it carry on. [now] stops a turn that has not ended by itself. */
+    suspend fun pause(handle: String, paused: Boolean, now: Boolean = false)
+
+    /** Moving work between people, for the forms in Turns.kt. */
+    val teamWork: TeamWork
 
     /** Retires an agent for good. The company refuses while they have work in hand, and says what. */
     suspend fun retire(handle: String)

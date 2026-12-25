@@ -1,6 +1,15 @@
 package io.github.turkeyman.headcount.core.serve
 
 import io.github.turkeyman.headcount.core.ConcludedChats
+import io.github.turkeyman.headcount.core.TurnStop
+import io.github.turkeyman.headcount.core.handOverForm
+import io.github.turkeyman.headcount.core.handsOver
+import io.github.turkeyman.headcount.core.isFree
+import io.github.turkeyman.headcount.core.workerForm
+import io.github.turkeyman.headcount.core.model.Pool
+import io.github.turkeyman.headcount.core.model.TicketSummary
+import io.github.turkeyman.headcount.core.pauseWays
+import io.github.turkeyman.headcount.core.model.Turn
 import io.github.turkeyman.headcount.core.addPeopleForm
 import io.github.turkeyman.headcount.core.concludeForm
 import io.github.turkeyman.headcount.core.nameChatForm
@@ -37,6 +46,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -60,6 +70,7 @@ class LiveCompanyTest {
     private val posted = mutableListOf<Pair<String, String>>()
     // A chat that is made while the app is in use: it is not there at first.
     @Volatile private var later = ""
+    @Volatile private var held: Pair<java.util.concurrent.CountDownLatch, Boolean>? = null
     // A chat that was concluded while the app is in use: it is not among them at first.
     @Volatile private var ended = ""
     @Volatile private var endedFails = false
@@ -67,11 +78,11 @@ class LiveCompanyTest {
     private val state = """{"me":"manu",
       "decisions":[{"id":"D-7","kind":"decision","from":"@riley","ticket":"T-3","question":"Which way?","options":["Left","Right"],"status":"open","asked_at":"2026-01-01T10:00:00Z","card":"card-1","why_yours":"You own it","context":null}],
       "accounts":[{"name":"main","provider":"claude","windows":[{"key":"k","duration_ms":18000000,"label":"5-hour","used_pct":16.4,"resets_at":"2026-01-01T13:00:00+00:00"},{"key":"f","label":"Fable","used_pct":95,"resets_at":"2026-01-03T12:00:00+00:00"},{"key":"g","label":"Credit","used_pct":40,"resets_at":null}]}],
-      "org":[{"slug":"principal","reports_to":null},{"slug":"manager","reports_to":"principal"},{"slug":"vacant","reports_to":"manager"},{"slug":"coder","reports_to":"vacant"}],
+      "org":[{"slug":"principal","reports_to":null},{"slug":"manager","reports_to":"principal"},{"slug":"vacant","reports_to":"manager"},{"slug":"coder","title":"Coder","kind":"worker","reports_to":"vacant"}],
       "staff":[
         {"handle":"manu","name":"Manu","display":"Manu","kind":"human","status":"active","positions":[{"slug":"principal","title":"Principal"}],"state":"human","model":null,"pr_links":[]},
-        {"handle":"morgan","name":"Morgan","display":"Morgan","kind":"agent","status":"active","positions":[{"slug":"manager","title":"Manager"}],"state":"sleeping","model":{"name":"claude-opus-5","runtime":"claude"},"now":"","ticket":null,"warmth":{"state":"cold"},"pr_links":[]},
-        {"handle":"ada","name":"Coder long name","display":"Ada","kind":"agent","status":"active","positions":[{"slug":"coder","title":"Coder"}],"state":"working","session":"S-9","model":{"name":"gpt-sol","runtime":"codex"},"now":"Writing tests","ticket":"T-3","waiting":[{"who":"@manu","why":"decision","ref":"D-7","title":"Which way?"}],"warmth":null,"pr_links":[{"number":12,"state":"open","label":"#12"}]},
+        {"handle":"morgan","name":"Morgan","display":"Morgan","kind":"agent","status":"active","positions":[{"slug":"manager","title":"Manager"}],"live":true,"state":"sleeping","model":{"name":"claude-opus-5","runtime":"claude"},"now":"","ticket":null,"warmth":{"state":"cold"},"pr_links":[]},
+        {"handle":"ada","name":"Coder long name","display":"Ada","kind":"agent","status":"active","positions":[{"slug":"coder","title":"Coder","kind":"worker"}],"live":true,"state":"working","session":"S-9","model":{"name":"gpt-sol","runtime":"codex"},"now":"Writing tests","ticket":"T-3","waiting":[{"who":"@manu","why":"decision","ref":"D-7","title":"Which way?"}],"warmth":null,"pr_links":[{"number":12,"state":"open","label":"#12"}]},
         {"handle":"loose","name":"Loose","display":"Loose","kind":"agent","status":"active","positions":[],"state":"needs_input","model":null,"pr_links":[]},
         {"handle":"gone","name":"Gone","display":"Gone","kind":"agent","status":"retired","admin_retired":true,"finished_at":"2026-01-01T10:00:00Z","positions":[{"slug":"coder","title":"Coder"}],"state":"retired","model":null,"pr_links":[]}]}"""
 
@@ -133,11 +144,16 @@ class LiveCompanyTest {
                     path.startsWith("/api/company/acme/tool/") -> {
                         val tool = path.substringAfterLast('/')
                         posted += tool to request.body.readUtf8()
+                        // Serve holds its answer to this one back, and then refuses it or never answers.
+                        if (tool == "session_interrupt") held?.let { (gate, lost) ->
+                            gate.await()
+                            return if (lost) MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST) else ok("""{"ok":false,"error":"That turn is over."}""")
+                        }
                         // Serve takes this one and answers that it is too busy, which invites another try.
                         if (tool == "ticket_update" && "\"cancelled\"" in posted.last().second) return MockResponse().setResponseCode(503).setHeader("Retry-After", "0").setBody("""{"error":"Busy"}""")
                         // Serve takes this one and its answer never arrives.
                         if (tool == "ticket_update" && "\"blocked\"" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
-                        ok(if (tool == "ticket_create") """{"ok":true,"result":"T-9 created and assigned to @ada."}""" else if (tool == "conv_open" && "\"title\"" in posted.last().second) """{"ok":true,"result":"Opened C-12 with @ada, @morgan."}""" else if (tool == "item_set" && "\"reason\"" !in posted.last().second) """{"ok":false,"error":"Say why: @ada works on this."}""" else if (tool == "subscriptions") """{"ok":true,"result":[{"id":4,"target_type":"ticket","target":"T-3","project":null,"unassigned_only":0}]}""" else if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
+                        ok(if (tool == "worker_spawn") """{"ok":true,"result":{"worker":"@w1","session":"S-12"}}""" else if (tool == "ticket_create") """{"ok":true,"result":"T-9 created and assigned to @ada."}""" else if (tool == "conv_open" && "\"title\"" in posted.last().second) """{"ok":true,"result":"Opened C-12 with @ada, @morgan."}""" else if (tool == "item_set" && "\"reason\"" !in posted.last().second) """{"ok":false,"error":"Say why: @ada works on this."}""" else if (tool == "subscriptions") """{"ok":true,"result":[{"id":4,"target_type":"ticket","target":"T-3","project":null,"unassigned_only":0}]}""" else if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
                     }
                     else -> MockResponse().setResponseCode(404).setBody("""{"error":"Not found"}""")
                 }
@@ -512,6 +528,156 @@ class LiveCompanyTest {
         later = """{"id":"C-9","title":"New","messages":2,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@ada","@morgan"]},{"id":"C-10","kind":"decision","title":"D-7","messages":1,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@ada","@morgan"]},{"id":"C-3","title":"Older","messages":4,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@ada","@morgan"]},"""
         val after = open(notes).snapshot.value
         assertEquals(mapOf("C-9" to 2, "C-10" to 0, "C-3" to 0, "C-5" to 0, "C-6" to 0), after.chats.associate { it.id to it.unread })
+    }
+
+    @Test fun `the turn an agent is in is stopped once, and no more is said of it than that it has ended`() = runBlocking {
+        val company = open()
+        posted.clear()
+        assertNull(company.turn("morgan").first())
+        val turn = company.turn("ada").first()!!
+        val next = turn.copy(key = "S-9:5", turns = 5)
+        assertEquals(Turn("S-9:4", "ada", "S-9", 4), turn)
+        val stopper = TurnStop(company)
+        stopper.seen(turn)
+        assertFalse(stopper.waiting(turn))
+        stopper.stop(turn)
+        assertEquals(listOf("session_interrupt" to """{"session":"S-9","expected_turns":4}"""), posted.toList())
+        // It waits on that turn, and says nothing until the agent is in another or in none.
+        assertEquals(TurnStop.State(asked = "S-9:4"), stopper.state.value)
+        assertTrue(stopper.waiting(turn))
+        assertFalse(stopper.waiting(next))
+        stopper.seen(null)
+        assertEquals(TurnStop.State("That turn has ended. It carries on with your next message."), stopper.state.value)
+        // Serve took the stop up and still shows the same turn: another view of the agent waits on it and sends nothing more.
+        val other = TurnStop(company)
+        other.seen(turn)
+        assertTrue(other.waiting(turn))
+        other.stop(turn)
+        assertEquals(1, posted.size)
+        other.seen(next)
+        assertEquals("That turn has ended. It is in another now.", other.state.value.note)
+        // One that someone else is stopping waits too.
+        assertTrue(stopper.waiting(next.copy(stopping = true)))
+
+        // A refusal is said, and so is an answer that never came; after either the turn can be asked about again.
+        fun failing(with: Exception) = TurnStop(object : Company by company { override suspend fun stop(turn: Turn) = throw with; override fun isStopping(turn: Turn) = false })
+        val refused = failing(IllegalStateException("That turn is over."))
+        refused.stop(turn)
+        assertEquals(TurnStop.State("Not stopped: That turn is over."), refused.state.value)
+        assertFalse(refused.waiting(turn))
+        val lost = failing(ServeUnavailable("Could not reach Serve."))
+        lost.stop(turn)
+        lost.seen(null)
+        assertEquals(TurnStop.State("It is not known whether the turn was stopped."), lost.state.value)
+    }
+
+    @Test fun `a turn that ends before the company answers the stop is said to have ended when the answer comes, once`() = runBlocking {
+        val company = open()
+        val turn = company.turn("ada").first()!!
+        val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val stopper = TurnStop(object : Company by company { override suspend fun stop(turn: Turn) = answer.await(); override fun isStopping(turn: Turn) = false })
+        stopper.seen(turn)
+        val asking = launch { stopper.stop(turn) }
+        while (stopper.state.value.asked == null) kotlinx.coroutines.yield()
+        // The turn ends first: nothing is said yet, as the company has not taken the stop up.
+        stopper.seen(null)
+        assertEquals(TurnStop.State(asked = turn.key), stopper.state.value)
+        answer.complete(Unit)
+        asking.join()
+        assertEquals(TurnStop.State("That turn has ended. It carries on with your next message."), stopper.state.value)
+        // It is said once: what is seen afterwards changes nothing.
+        stopper.seen(turn.copy(key = "S-9:5", turns = 5))
+        stopper.seen(null)
+        assertEquals(TurnStop.State("That turn has ended. It carries on with your next message."), stopper.state.value)
+    }
+
+    @Test fun `one who asks to stop a turn while another's request is on its way gets what came of that request`() = runBlocking {
+        val company = open()
+        val shown = company.turn("ada").first()!!
+        fun stops() = posted.count { it.first == "session_interrupt" }
+        for (lost in listOf(false, true)) {
+            // Each round has a turn of its own, as the first round's is stopped by its end.
+            val turn = if (lost) shown.copy(key = "S-9:5", turns = 5) else shown
+            posted.clear()
+            val gate = java.util.concurrent.CountDownLatch(1)
+            held = gate to lost
+            val first = TurnStop(company).also { it.seen(turn) }
+            val second = TurnStop(company).also { it.seen(turn) }
+            val one = scope.launch { first.stop(turn) }
+            while (stops() == 0) kotlinx.coroutines.delay(10)
+            val two = scope.launch { second.stop(turn) }
+            while (second.state.value.asked == null) kotlinx.coroutines.delay(10)
+            kotlinx.coroutines.delay(200)
+            // Nothing has come of it yet: neither is told the stop was taken up, and the turn ending says nothing.
+            assertFalse(two.isCompleted)
+            second.seen(null); second.seen(turn)
+            assertEquals(TurnStop.State(asked = turn.key), second.state.value)
+            gate.countDown()
+            one.join(); two.join()
+            val said = if (lost) "It is not known whether the turn was stopped." else "Not stopped: That turn is over."
+            assertEquals(listOf(TurnStop.State(said), TurnStop.State(said)), listOf(first.state.value, second.state.value))
+            assertEquals(1, stops())
+            // The turn still runs, and the one who joined can ask again.
+            assertFalse(second.waiting(turn))
+            held = null
+            second.stop(turn)
+            assertEquals(2, stops())
+            assertTrue(second.waiting(turn))
+            // That one was taken up; let it go, so the next round starts from nothing.
+            second.seen(null)
+            assertEquals("That turn has ended. It carries on with your next message.", second.state.value.note)
+        }
+    }
+
+    @Test fun `an agent is paused, resumed, and stopped at once while its last turn still ends`() = runBlocking {
+        val company = open()
+        posted.clear()
+        val ada = company.snapshot.value.person("ada")!!
+        assertEquals(listOf("Pause Ada"), pauseWays(company, ada).map { it.label })
+        pauseWays(company, ada).single().run()
+        val pausing = pauseWays(company, ada.copy(state = AgentState.Paused, pausing = true))
+        assertEquals(listOf("Resume Ada", "Stop Ada now"), pausing.map { it.label })
+        pausing.forEach { it.run() }
+        assertEquals(listOf("""{"handle":"ada","paused":true}""", """{"handle":"ada","paused":false}""", """{"handle":"ada","paused":true,"now":true}"""), posted.map { it.second })
+        // A refusal is said in the company's words; an answer that never came is not called a failure.
+        fun failing(with: Exception) = pauseWays(object : Company by company { override suspend fun pause(handle: String, paused: Boolean, now: Boolean) = throw with }, ada).single()
+        assertNull(pauseWays(company, ada).single().attempt())
+        assertEquals("Ada was not paused: It is retiring.", failing(IllegalStateException("It is retiring.")).attempt())
+        assertEquals("The answer was lost, so it is not known whether that was done. Look before you do it again.", failing(ServeUnavailable("Could not reach Serve.")).attempt())
+
+        // Nothing is offered for the reader, a person, one who has retired, or one the company holds back.
+        assertEquals(0, listOf(company.snapshot.value.person("manu")!!, ada.copy(state = AgentState.Retired), ada.copy(state = AgentState.Paused, held = true)).sumOf { pauseWays(company, it).size })
+    }
+
+    @Test fun `a worker is started on a ticket, on what is written or on both, and one from a pool hands its work to another at work`() = runBlocking {
+        val company = open()
+        val now = company.snapshot.value
+        fun sent(tool: String) = posted.last { it.first == tool }.second
+        assertEquals(listOf(Pool("coder", "Coder")), now.pools)
+        val ada = now.person("ada")!!
+        assertEquals(listOf("coder", true), listOf(ada.pool, ada.live))
+        // Only one from a pool hands over so; a standing role is given to another in the settings.
+        assertEquals(listOf(true, false), listOf(handsOver(company, ada), handsOver(company, now.person("morgan")!!)))
+        val over = handOverForm(company, ada)
+        assertEquals(listOf("morgan" to "Morgan · Manager"), (over.inputs.first() as Input.Choice).options)
+        over.run(over.all.associate { it.key to it.start } + ("note" to " Tests first "))
+        assertEquals("""{"handle":"ada","to":"morgan","note":"Tests first"}""", sent("staff_handover"))
+        assertEquals("Another agent has to be at work to take it in, and none is.", assertThrows(IllegalStateException::class.java) { handOverForm(object : Company by company { override val snapshot = kotlinx.coroutines.flow.MutableStateFlow(now.copy(people = listOf(ada))) }, ada) }.message)
+
+        assertEquals(listOf(true, false, false, false), listOf(isFree(null, "open"), isFree("ada", "open"), isFree(null, "signed_off"), isFree("", "done")))
+        var made = ""
+        val form = workerForm(company, ticket = TicketSummary("T-7", "Loose end", "open", null, "", "")) { made = it }
+        val start = form.all.associate { it.key to it.start }
+        assertEquals(listOf("coder", "T-7"), listOf(start["position"], start["ticket"]))
+        // The ticket it was opened on is offered though the company does not list it; one that is someone's is not.
+        assertEquals(listOf("", "T-7"), (form.inputs[1] as Input.Choice).options.map { it.first })
+        assertEquals("Choose a ticket, or write what the worker is to do.", assertThrows(IllegalArgumentException::class.java) { runBlocking { form.run(start + ("ticket" to "")) } }.message)
+        form.run(start)
+        assertEquals("""{"position":"coder","ticket":"T-7"}""", sent("worker_spawn"))
+        assertEquals("w1", made)
+        val model = (form.folds.single().inputs.first() as Input.Choice).options.first { it.second == "gpt-sol on other" }.first
+        form.run(start + mapOf("ticket" to "", "brief" to " Mind the tests ", "model" to model, "effort" to "high"))
+        assertEquals("""{"position":"coder","brief":"Mind the tests","account":"other","model":"gpt-sol","effort":"high"}""", sent("worker_spawn"))
     }
 
     @Test fun `an agent's session is read oldest first and its activity newest first, and an image as its bytes`() = runBlocking {

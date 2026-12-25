@@ -62,7 +62,20 @@ data class Person(
     val prs: List<String> = emptyList(),
     /** Set where the server says; otherwise it follows from the state (see [Snapshot.warmthOf]). */
     val warmth: Warmth? = null,
+    /** How a [AgentState.Paused] agent came to be so: asked to pause while its last turn still ends, or held by the company and not by anyone's asking. */
+    val pausing: Boolean = false,
+    val held: Boolean = false,
+    /** The pool of workers they are one of, by its id; null for one who holds a standing role. */
+    val pool: String? = null,
+    /** Whether they have a session that is live now. */
+    val live: Boolean = false,
 )
+
+/** A pool that workers are started from: a role any number can hold for as long as their work lasts. */
+data class Pool(val id: String, val title: String)
+
+/** The turn an agent is in. [key] is that turn's alone, and [stopping] says someone has already asked for it to stop. */
+data class Turn(val key: String, val of: String, val session: String = "", val turns: Int = 0, val stopping: Boolean = false)
 
 /** A model there is to run on. [key] names its sign; its colour is its maker's. */
 data class ModelInfo(val name: String, val key: String, val maker: String, val note: String = "", val old: Boolean = false)
