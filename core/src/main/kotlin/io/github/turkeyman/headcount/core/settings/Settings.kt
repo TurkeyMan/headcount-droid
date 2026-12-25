@@ -23,8 +23,12 @@ sealed interface Field {
     class Table(val label: String, val rows: List<Row>, val actions: List<RowAction> = emptyList(), val add: Form? = null, val empty: String = "None.",
         val page: ((Row) -> SettingsPage)? = null) : Field
 
-    /** Something to do at once, said by [label]; [help] says what it does. One with [confirm] asks first, in those words. */
-    class Action(val label: String, val help: String = "", val danger: Boolean = false, val confirm: String? = null, val run: suspend () -> Unit) : Field
+    /**
+     * Something to do at once, said by [label]; [help] says what it does. One with [confirm] asks first, in those words.
+     * Where what is asked depends on how things stand at that moment, [asks] gives the words when the person is asked,
+     * and [confirm] is not shown.
+     */
+    class Action(val label: String, val help: String = "", val danger: Boolean = false, val confirm: String? = null, val asks: (suspend () -> String)? = null, val run: suspend () -> Unit) : Field
 
     /**
      * Values to fill in and send. [run] is given what was filled in, by the key of each input, and throws with the
