@@ -98,6 +98,13 @@ interface Company {
 
     suspend fun article(slug: String): Article?
 
+    /**
+     * Looks through every article, chat and ticket of the company for [text], and through what was said in the chats
+     * the reader may read; a word that starts with # is a tag. Tells what it has found as it finds it, and stops
+     * looking when it is no longer collected.
+     */
+    fun search(text: String): Flow<Further>
+
     /** Says [text] in a conversation, with any [pictures]. A first message to a person opens their chat. */
     suspend fun post(address: Address, text: String, pictures: List<Picture> = emptyList())
 

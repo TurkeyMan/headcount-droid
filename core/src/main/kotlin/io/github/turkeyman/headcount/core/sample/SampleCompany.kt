@@ -8,6 +8,10 @@ import io.github.turkeyman.headcount.core.ChatPage
 import io.github.turkeyman.headcount.core.ChatWork
 import io.github.turkeyman.headcount.core.model.ChatAbout
 import kotlinx.coroutines.flow.combine
+import io.github.turkeyman.headcount.core.Further
+import io.github.turkeyman.headcount.core.Written
+import io.github.turkeyman.headcount.core.WrittenBatch
+import io.github.turkeyman.headcount.core.lookFurther
 import io.github.turkeyman.headcount.core.tagsOf
 import io.github.turkeyman.headcount.core.model.CodeRef
 import io.github.turkeyman.headcount.core.model.Linked
@@ -286,6 +290,23 @@ class SampleCompany : Company {
 
         override suspend fun removeCode(ticket: String, code: CodeRef) = held(ticket).let { t -> keep(t.copy(code = t.code.filter { it.id != code.id })) }
     }
+
+    // The sample looks through what it holds: the text of its articles, the briefs of its tickets and what was said in its chats.
+    // As a company does, it gives the start of the text with each.
+    override fun search(text: String): Flow<Further> = lookFurther(text, { query, tags, _ ->
+        val now = state.value
+        fun line(vararg texts: String): String? = if (query == null) texts.first() else texts.firstOrNull { it.contains(query, ignoreCase = true) }
+        WrittenBatch(
+            now.articles.filter { one -> tags.all { it in one.tags } }.mapNotNull { one -> line(one.title, article(one.slug)?.body.orEmpty())?.let { Written("kb:" + one.slug, one.title, one.tags, if (it == one.title) "" else it.take(160)) } },
+            if (tags.isNotEmpty()) emptyList() else now.chats.mapNotNull { one -> line(one.title)?.let { Written(one.id, one.title) } },
+            if (tags.isNotEmpty()) emptyList() else now.tickets.mapNotNull { one -> line(one.title, ticket(one.id)?.brief.orEmpty())?.let { Written(one.id, one.title, snippet = if (it == one.title) "" else it.take(160)) } })
+    }, { query ->
+        val now = state.value
+        conversations.value.mapNotNull { (key, posts) ->
+            val chat = now.chats.firstOrNull { Address.chat(it.id).key == key } ?: return@mapNotNull null
+            posts.firstOrNull { it.text.contains(query, ignoreCase = true) }?.let { Written(chat.id, chat.title, snippet = it.text.take(160)) }
+        }
+    })
 
     override suspend fun article(slug: String): Article? = state.value.articles.firstOrNull { it.slug == slug }?.let {
         Article(it, listOf("## Summary", "A sample article. The real one is read from the company's knowledge base.",

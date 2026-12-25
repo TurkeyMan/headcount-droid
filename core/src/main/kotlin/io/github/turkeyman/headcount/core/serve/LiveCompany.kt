@@ -68,6 +68,10 @@ import io.github.turkeyman.headcount.core.model.TicketDetail
 import io.github.turkeyman.headcount.core.model.TicketItem
 import io.github.turkeyman.headcount.core.model.TicketSummary
 import io.github.turkeyman.headcount.core.model.Warmth
+import io.github.turkeyman.headcount.core.Further
+import io.github.turkeyman.headcount.core.Written
+import io.github.turkeyman.headcount.core.WrittenBatch
+import io.github.turkeyman.headcount.core.lookFurther
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -747,6 +751,21 @@ class LiveCompany private constructor(
             client.run(id, "code_ref_remove", buildJsonObject { put("ticket", ticket); put("reference", named(code.id)); put("version", code.version) })
         }
     }
+
+    override fun search(text: String): Flow<Further> = lookFurther(text, { query, tags, continuation ->
+        val batch = client.query(id, "knowledge_query", buildJsonObject {
+            query?.let { put("query", it) }
+            put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } })
+            put("types", buildJsonArray {})
+            continuation?.let { put("continuation", it) }
+        }).obj()
+        // An answer that does not say whether it is the last cannot be followed.
+        if (batch.value("complete") == null) throw ServeUnavailable("Serve sent something this app does not understand.")
+        fun rows(kind: String) = batch.list(kind).map { Written(it.text("ref"), it.text("title"), it.strings("tags"), it.text("snippet")) }
+        WrittenBatch(rows("articles"), rows("conversations"), rows("tickets"), batch.flag("complete"), batch.textOrNull("continuation"))
+    }, { query ->
+        client.read(id, "conversation-page?mode=discover&query=${escaped(query)}&limit=40").obj().list("rows").map { Written(it.text("id"), it.text("title"), snippet = it.text("summary")) }
+    })
 
     override suspend fun article(slug: String): Article? {
         val a = try { client.query(id, "kb_read", buildJsonObject { put("slug", "kb:$slug") }).obj() } catch (e: ServeRefused) { return null }

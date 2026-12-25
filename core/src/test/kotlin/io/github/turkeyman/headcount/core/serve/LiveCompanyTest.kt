@@ -64,6 +64,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import io.github.turkeyman.headcount.core.Further
+import io.github.turkeyman.headcount.core.model.SearchGroup
+import io.github.turkeyman.headcount.core.model.SearchHit
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -94,6 +98,7 @@ class LiveCompanyTest {
     @Volatile private var markLost = false
     @Volatile private var inboxFails = false
     @Volatile private var inboxOdd = false
+    @Volatile private var searchOdd = false
     @Volatile private var held: Pair<java.util.concurrent.CountDownLatch, Boolean>? = null
     // A chat that was concluded while the app is in use: it is not among them at first.
     @Volatile private var ended = ""
@@ -120,6 +125,7 @@ class LiveCompanyTest {
                 return when {
                     path == "/api/auth/login" -> ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}""")
                     path == "/api/auth/me" -> ok("""{"id":7}""")
+                    path == "/api/company/acme/conversation-page?mode=discover&query=the%20walrus&limit=40" -> { posted += "discover" to path; ok("""{"rows":[{"id":"C-7","title":"Between the two of them","summary":"Is the walrus still in the footer?"}],"hasMore":false}""") }
                     path == "/api/company/acme/state" -> ok(state.replace("{\"me\":", "{\"places\":{\"taken\":${if (crowded) 3 else 1},\"of\":3},\"me\":").let { if (crowded) it.replace("\"state\":\"sleeping\"", "\"state\":\"queued\"") else it })
                     path == "/api/company/acme/burn?scope=company&window=7d" -> ok("""{"bucket_s":86400,"scope":{"kind":"company","ref":null,"label":"Acme"},
                         "totals":{"turns":1210,"unpriced_turns":3,"claude":{"turns":900,"api_key":{"turns":100,"usd":12.5},"signin":{"turns":800,"usd":230.25},"unknown":{"turns":0,"usd":null}},
@@ -201,6 +207,12 @@ class LiveCompanyTest {
                     path.startsWith("/api/company/acme/tool/") -> {
                         val tool = path.substringAfterLast('/')
                         posted += tool to request.body.readUtf8()
+                        // The company looks through what it has written a batch at a time; the second batch may be one it cannot give.
+                        if (tool == "knowledge_query") return if ("\"continuation\"" !in posted.last().second) ok("""{"ok":true,"result":{"articles":[{"ref":"kb:errors","title":"How errors are written","tags":["words"],"snippet":"Say what to do."}],"conversations":[],"tickets":[],
+                            "counts":{"articles":1,"conversations":0,"tickets":0},"tags":[],"complete":false,"continuation":"abc.def"}}""")
+                        else if (searchOdd) ok("""{"ok":true,"result":"Looked."}""")
+                        else ok("""{"ok":true,"result":{"articles":[],"conversations":[{"ref":"C-4","title":"Footer","tags":[],"snippet":null,"status":"open"}],"tickets":[{"ref":"T-9","title":"Old footer","tags":[],"snippet":"The walrus goes.","status":"cancelled"}],
+                            "counts":{"articles":0,"conversations":1,"tickets":1},"tags":[],"complete":true,"continuation":null}}""")
                         // Serve holds its answer to this one back, and then refuses it or never answers.
                         if (tool == "session_interrupt") held?.let { (gate, lost) ->
                             gate.await()
@@ -220,6 +232,23 @@ class LiveCompanyTest {
     }
 
     @After fun stop() { scope.cancel(); server.shutdown() }
+
+    @Test fun `everything written is looked through a batch at a time, with what was said in chats beside it`() = runBlocking {
+        val company = open()
+        val told = company.search("the walrus").toList().last()
+        assertEquals(Further(listOf(
+            SearchGroup("Knowledge", listOf(SearchHit(Address.article("errors"), "How errors are written", "words", "Say what to do."))),
+            SearchGroup("Chats", listOf(SearchHit(Address.chat("C-4"), "Footer", "C-4"), SearchHit(Address.chat("C-7"), "Between the two of them", "C-7", "Is the walrus still in the footer?"))),
+            SearchGroup("Tickets", listOf(SearchHit(Address.ticket("T-9"), "Old footer", "T-9", "The walrus goes."))))), told)
+        assertEquals(listOf("""{"query":"the walrus","tags":[],"types":[]}""", """{"query":"the walrus","tags":[],"types":[],"continuation":"abc.def"}"""), posted.filter { it.first == "knowledge_query" }.map { it.second })
+        assertEquals(1, posted.count { it.first == "discover" })
+
+        // An answer that does not say whether more is to come is not taken for the end: what was found stays, and it is said not to be all.
+        searchOdd = true
+        val odd = company.search("the walrus").toList().last()
+        assertTrue(odd.failed)
+        assertEquals(listOf("Knowledge", "Chats"), odd.groups.map { it.title })
+    }
 
     private fun open(notes: Notebook? = null): LiveCompany = runBlocking {
         val session = ServeSession(server.url("/").toString().trimEnd('/'), OkHttpClient(), MemoryCredentialStore(), { 0 }) {}
