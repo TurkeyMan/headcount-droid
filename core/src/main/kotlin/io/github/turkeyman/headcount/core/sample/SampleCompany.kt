@@ -52,6 +52,14 @@ import io.github.turkeyman.headcount.core.model.ReasonCount
 import io.github.turkeyman.headcount.core.model.SilentAgent
 import io.github.turkeyman.headcount.core.model.StopWeek
 import io.github.turkeyman.headcount.core.model.Stoppages
+import io.github.turkeyman.headcount.core.model.Band
+import io.github.turkeyman.headcount.core.model.Bar
+import io.github.turkeyman.headcount.core.model.Cost
+import io.github.turkeyman.headcount.core.model.CostRow
+import io.github.turkeyman.headcount.core.model.CostTable
+import io.github.turkeyman.headcount.core.model.Fullness
+import io.github.turkeyman.headcount.core.model.LimitPast
+import io.github.turkeyman.headcount.core.model.Measured
 import io.github.turkeyman.headcount.core.TeamWork
 import io.github.turkeyman.headcount.core.model.SessionRef
 import io.github.turkeyman.headcount.core.model.noticeOf
@@ -321,6 +329,40 @@ class SampleCompany : Company {
                 StopWeek(label, listOf("Waiting on someone", "Blocked", "Nothing left to do", "Needs a person", "Something else").zip(counts).filter { it.second > 0 }.toMap()) },
             asked = ReasonCount("", 6, 88), unanswered = ReasonCount("", 1, 7))
     }
+
+    // What a made-up company cost: the same shape whatever is asked, a little less the narrower the question.
+    override suspend fun cost(of: String, span: String): Cost {
+        val (count, each) = when (span) { "1h" -> 12 to "min"; "24h" -> 24 to "h"; "7d" -> 7 to "d"; "30d" -> 30 to "d"; else -> 12 to "wk" }
+        val share = if (of == "all") 1.0 else 0.3
+        val bars = (0 until count).map { at -> val wave = 1 + ((at * 7) % 5) * share; Triple(at, wave * 2.1, wave * 0.6) }
+        fun money(v: Double) = "$" + String.format(java.util.Locale.US, "%.2f", v)
+        val now = state.value
+        val name = if (of == "all") null else if (of.startsWith("@")) now.person(of.drop(1))?.name ?: of else of.removePrefix("P:")
+        return Cost(name, (count * 9 * share).toInt(), Address.ofRef(of)?.let { it to if (of.startsWith("@")) "Open the chat" else "Open the ticket" },
+            Measured("≈ " + money(bars.sumOf { it.second + it.third }), "A mixed total: covered by a plan, estimated at API prices",
+                listOf(Band("claude", "Claude", money(bars.sumOf { it.second }), "Covered by a plan"), Band("codex", "Codex", "≈ " + money(bars.sumOf { it.third }), "At API prices")),
+                bars.map { (at, claude, codex) -> Bar("${count - at} $each ago", "${count - at} $each", "9 turns", mapOf("claude" to claude, "codex" to codex), mapOf("claude" to money(claude), "codex" to "≈ " + money(codex))) }, null),
+            Measured("${count * 3}M", "tokens", listOf(Band("input", "Input", "${count}M"), Band("output", "Output", "${count / 2 + 1}M"), Band("cache_read", "From the cache", "${count}M"), Band("cache_write", "To the cache", "${count / 2}M")),
+                bars.map { (at, claude, _) -> Bar("${count - at} $each ago", "${count - at} $each", "9 turns", mapOf("input" to claude * 4e5, "output" to claude * 2e5, "cache_read" to claude * 4e5, "cache_write" to claude * 1e5),
+                    mapOf("input" to "${(claude * 400).toInt()}k", "output" to "${(claude * 200).toInt()}k", "cache_read" to "${(claude * 400).toInt()}k", "cache_write" to "${(claude * 100).toInt()}k")) }, null),
+            if (of != "all") emptyList() else listOf(
+                CostTable("By person", "Person", now.people.filter { it.kind == PersonKind.Agent }.take(6).mapIndexed { at, it -> CostRow(it.name, Address.cost("@" + it.handle), money(41.0 / (at + 1)), null, "${40 / (at + 1)}M", 300 / (at + 1)) }, null),
+                CostTable("By ticket", "Ticket", now.tickets.take(5).mapIndexed { at, it -> CostRow(it.id + " " + it.title, Address.cost(it.id), money(22.0 / (at + 1)), null, "${20 / (at + 1)}M", 120 / (at + 1)) }, null)),
+            listOf("The total adds up money that was spent, that a plan covered and that is estimated, so it is no bill.", "A turn is counted when it ends. Days are those of UTC."))
+    }
+
+    override suspend fun fullness(account: String): Fullness {
+        val limits = state.value.accounts.firstOrNull { it.name == account }?.windows.orEmpty()
+        return Fullness(account, false, null, limits.mapIndexed { n, window ->
+            val used = (0 until 10).map { at -> ((at * 37 + n * 23 + account.length * 11) % 70 + 30).toDouble() }
+            LimitPast(window.label, "${window.used}% used now, resets in ${window.resets}", "${used.average().toInt()}% used on average when it reset, over 10 times.",
+                used.mapIndexed { at, v -> Bar("${10 - at} resets ago", "${10 - at} ago", null, mapOf("used" to v), mapOf("used" to "${v.toInt()}%")) },
+                used.reversed().mapIndexed { at, v -> listOf("${at + 1} resets ago", "${v.toInt()}%", "${120 + at * 7}", "$" + (30 + at) + ".00", "${12 + at}M") },
+                emptyList(), null)
+        })
+    }
+
+    override suspend fun goneAccounts(): List<Fullness> = emptyList()
 
     override val teamWork = object : TeamWork {
         override suspend fun models(): List<Triple<String, String, String>> = listOf(Triple("Claude Max · work", "opus-5-5", "Opus 5.5"), Triple("Claude Max · work", "sonnet-5", "Sonnet 5"), Triple("ChatGPT Pro", "gpt-sol", "Sol"))

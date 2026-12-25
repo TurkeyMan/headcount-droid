@@ -13,6 +13,11 @@ import io.github.turkeyman.headcount.core.model.BlockedTicket
 import io.github.turkeyman.headcount.core.model.ReasonCount
 import io.github.turkeyman.headcount.core.model.SilentAgent
 import io.github.turkeyman.headcount.core.model.StopWeek
+import io.github.turkeyman.headcount.core.model.Band
+import io.github.turkeyman.headcount.core.model.Bar
+import io.github.turkeyman.headcount.core.model.CostRow
+import io.github.turkeyman.headcount.core.model.CostTable
+import io.github.turkeyman.headcount.core.model.limitsShown
 import io.github.turkeyman.headcount.core.model.TicketSummary
 import io.github.turkeyman.headcount.core.pauseWays
 import io.github.turkeyman.headcount.core.model.Turn
@@ -104,6 +109,27 @@ class LiveCompanyTest {
                     path == "/api/auth/login" -> ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}""")
                     path == "/api/auth/me" -> ok("""{"id":7}""")
                     path == "/api/company/acme/state" -> ok(state.replace("{\"me\":", "{\"places\":{\"taken\":${if (crowded) 3 else 1},\"of\":3},\"me\":").let { if (crowded) it.replace("\"state\":\"sleeping\"", "\"state\":\"queued\"") else it })
+                    path == "/api/company/acme/burn?scope=company&window=7d" -> ok("""{"bucket_s":86400,"scope":{"kind":"company","ref":null,"label":"Acme"},
+                        "totals":{"turns":1210,"unpriced_turns":3,"claude":{"turns":900,"api_key":{"turns":100,"usd":12.5},"signin":{"turns":800,"usd":230.25},"unknown":{"turns":0,"usd":null}},
+                          "codex_estimate":{"turns":300,"covered_turns":290,"usd":41},"agy_estimate":{"turns":7,"estimated_turns":0,"usd":null},"other_reported":[{"runtime":"aider","usd":0.004}],
+                          "tokens":{"input":1500000,"output":250000,"cache_read":34000000,"cache_write":900,"counted_turns":1200}},
+                        "series":[{"t":"2025-12-30T00:00:00Z","turns":0,"tokens":{},"unpriced_turns":0},
+                          {"t":"2025-12-30T12:00:00Z","turns":2,"tokens":{"input":0,"output":null},"unpriced_turns":0},
+                          {"t":"2025-12-30T18:00:00Z","turns":1,"unpriced_turns":0},
+                          {"t":"2025-12-31T00:00:00Z","turns":40,"unpriced_turns":2,"tokens":{"input":1000,"output":200,"cache_read":0,"cache_write":0},"claude_api_key_usd":1.5,"claude_signin_usd":2,"claude_unknown_usd":null,"codex_turns":3,"codex_estimate_usd":null,"agy_turns":0,"other_reported_usd":null}],
+                        "breakdowns":[{"by":"staff","rows":[{"ref":"@ada","label":"Ada","turns":700,"tokens":20000000,"claude_sdk_usd":180,"codex_turns":2,"codex_estimate_usd":0.5,"agy_turns":0},{"ref":null,"label":"Someone gone","turns":3,"tokens":900,"claude_sdk_usd":null,"codex_turns":3,"codex_estimate_usd":null,"agy_turns":0}]},{"by":"ticket","rows":[]}],
+                        "unavailable":[{"account":"old-key"}]}""")
+                    path == "/api/company/acme/burn?scope=ticket&window=1h&id=T-3" -> ok("""{"bucket_s":300,"scope":{"kind":"ticket","ref":"T-3","label":"T-3 Build it"},
+                        "totals":{"turns":1,"unpriced_turns":0,"claude":{"turns":1,"api_key":{"turns":0,"usd":null},"signin":{"turns":1,"usd":0.5},"unknown":{"turns":0,"usd":null}},"codex_estimate":{"turns":0,"covered_turns":0,"usd":null},"other_reported":[],
+                          "tokens":{"input":10,"output":5,"cache_read":0,"cache_write":0,"counted_turns":1}},
+                        "series":[{"t":"2026-01-01T11:55:00Z","turns":1,"unpriced_turns":0,"tokens":{"input":10,"output":5,"cache_read":0,"cache_write":0},"claude_signin_usd":0.5}],"breakdowns":[],"unavailable":[]}""")
+                    path == "/api/company/acme/accounts/Max%20work/history" -> ok("""{"account":"Max work","plan_estimate":{"30d":{"estimated_turns":4,"usd":120}},
+                        "windows":[{"label":"5 hours","used_pct":41.4,"resets_at":"2026-01-01T14:30:00Z","periods":3,"waste_pct":40,
+                          "months":[{"month":"2025-12","periods":2,"waste_pct":50},{"month":"2026-01","periods":1,"waste_pct":20}],
+                          "resets":[{"detected_at":"2026-01-01T09:30:00Z","previous_used_pct":80,"timing":"due","spend":{"turns":120,"cost_usd":30,"unknown_cost_turns":5,"api_estimate":{"usd":2,"covered_turns":3},"tokens_in":1000,"tokens_out":500,"cache_read":0,"cache_write":0}},
+                            {"detected_at":"2025-12-31T20:00:00Z","previous_used_pct":12.6,"timing":"early","spend":{"turns":0}}]},
+                          {"label":"Week","used_pct":null,"resets_at":"2026-01-02T08:00:00Z","periods":0,"waste_pct":null,"months":[],"resets":[]}]}""")
+                    path == "/api/company/acme/usage-history" -> ok("""[{"account":"Old key","archived":true,"windows":[{"label":"Week","used_pct":90,"resets_at":null,"periods":1,"waste_pct":10,"months":[],"resets":[{"detected_at":"2025-11-03T00:00:00Z","previous_used_pct":90,"timing":"due"}]}]}]""")
                     path == "/api/company/acme/stoppages" -> ok("""{"blocked":[{"ticket":"T-3","title":"Build it","assignee":"@ada","owner":"@morgan","since":"2026-01-01T10:00:00Z","reason":"Waiting on D-7","resolve":"@manu","now":"Half done"},{"ticket":"T-4","title":"Ship it","assignee":null,"owner":"@morgan","since":"2026-01-01T11:00:00Z","reason":null,"resolve":null,"now":"Stuck"}],
                       "silent":[{"who":"@ada","session":"S-9","ticket":"T-3","title":"Build it","owner":"@morgan","since":"2026-01-01T11:30:00Z"},{"who":"@loose","session":"S-2","ticket":null,"title":null,"owner":null,"since":"2026-01-01T09:00:00Z"}],
                       "categories":[{"category":"waiting","help":""},{"category":"blocked","help":""},{"category":"napping","help":""},{"category":"other","help":""}],
@@ -704,6 +730,74 @@ class LiveCompanyTest {
         val morgan = full.person("morgan")!!
         assertEquals(listOf(AgentState.Crowded, "Waiting for a free place (3 of 3 agents working)"), listOf(morgan.state, morgan.doing))
         assertEquals(AgentState.Working, full.person("ada")!!.state)
+    }
+
+    @Test fun `what work cost keeps money that was told apart from money that is estimated, and says what is missing`() = runBlocking {
+        val company = open()
+        val cost = company.cost("all", "7d")
+        assertEquals(listOf(null, 1210, null), listOf(cost.of, cost.turns, cost.opens))
+        // Three makers and one more: what is estimated is marked, and a sum that has an estimate in it is marked too.
+        assertEquals("≈ $284", cost.money.whole)
+        assertEquals("A mixed total: spent on an API key, covered by a plan, estimated at API prices, told by aider", cost.money.about)
+        assertEquals(listOf(Band("claude", "Claude", "$243", "$12.50 on an API key, $230 covered by a plan"), Band("codex", "Codex", "≈ $41.00", "At API prices, for 290 of 300 turns"),
+            Band("agy", "Antigravity", "unknown", "Its share of the plan, for 0 of 7 turns"), Band("other", "aider", "<$0.01", "As it told it")), cost.money.bands)
+        assertEquals("3 of 1,210 turns told no price and could not be estimated, so it cost more than this.", cost.money.untold)
+        // A day in which nothing ran is an empty column. One that ran and told no price is there without a number; one that did not run is left out.
+        assertEquals(listOf(Bar("30 Dec", "30 Dec", "0 turns", emptyMap(), emptyMap()), Bar("30 Dec", "30 Dec", "2 turns", emptyMap(), emptyMap()), Bar("30 Dec", "30 Dec", "1 turn", emptyMap(), emptyMap()),
+            Bar("31 Dec", "31 Dec", "40 turns, 2 told no price", mapOf("claude" to 3.5, "codex" to null), mapOf("claude" to "$3.50", "codex" to "unknown"))), cost.money.bars)
+        assertEquals(3.5, cost.money.bars[3].height, 0.0)
+        assertEquals(listOf("36M", "tokens", "10 of 1,210 turns told no tokens, so there were more than this."), listOf(cost.tokens.whole, cost.tokens.about, cost.tokens.untold))
+        assertEquals(listOf("1.5M", "250k", "34M", "900"), cost.tokens.bands.map { it.whole })
+        // Turns that told no tokens are not known to have used none: a zero that was told is zero, and what was not told is unknown.
+        assertEquals(listOf(emptyMap(), mapOf("input" to 0.0, "output" to null, "cache_read" to null, "cache_write" to null), mapOf("input" to null, "output" to null, "cache_read" to null, "cache_write" to null),
+            mapOf("input" to 1000.0, "output" to 200.0, "cache_read" to 0.0, "cache_write" to 0.0)), cost.tokens.bars.map { it.values })
+        assertEquals(listOf(emptyMap(), mapOf("input" to "0", "output" to "unknown", "cache_read" to "unknown", "cache_write" to "unknown"), mapOf("input" to "unknown", "output" to "unknown", "cache_read" to "unknown", "cache_write" to "unknown"),
+            mapOf("input" to "1.0k", "output" to "200", "cache_read" to "0", "cache_write" to "0")), cost.tokens.bars.map { it.says })
+        // A table with no rows is left out; a row leads to its own cost where the company can tell whose it is.
+        assertEquals(listOf(CostTable("By person", "Person", listOf(CostRow("Ada", Address.cost("@ada"), "$180 + ≈ $0.50", "Claude $180 · Codex ≈ $0.50", "20M", 700),
+            CostRow("Someone gone", null, "unknown", null, "900", 3)), null)), cost.tables)
+        assertEquals("Nothing is known of what these accounts cost: old-key.", cost.notes.last())
+
+        // Of one ticket, in stretches shorter than a day, which are named by the reader's clock.
+        val one = company.cost("T-3", "1h")
+        assertEquals(listOf("T-3 Build it", Address.ticket("T-3") to "Open the ticket", "$0.50", "covered by a plan"), listOf(one.of, one.opens, one.money.whole, one.money.about))
+        assertEquals(listOf("1 Jan, 11:55 to 12:00" to "11:55"), one.money.bars.map { it.label to it.short })
+        assertEquals("Cost of Ada" to "Cost", company.snapshot.value.let { it.describe(Address.cost("@ada")).title to it.describe(Address.cost()).title })
+    }
+
+    @Test fun `how full a limit was each time it reset is given the oldest first, with what ran by then`() = runBlocking {
+        val company = open()
+        val full = company.fullness("Max work")
+        assertEquals(listOf("Max work", false, "About $120 of its plan was used in the last 30 days, as far as that could be worked out."), listOf(full.name, full.gone, full.plan))
+        val five = full.limits[0]
+        assertEquals(listOf("41% used now, resets at 14:30", "60% used on average when it reset, over 3 times.", "The latest 2 of 3 are shown."), listOf(five.now, five.usual, five.more))
+        assertEquals(listOf(Bar("31 Dec, 20:00", "31 Dec", "It reset before its time", mapOf("used" to 12.6), mapOf("used" to "13%")), Bar("1 Jan, 09:30", "1 Jan", null, mapOf("used" to 80.0), mapOf("used" to "80%"))), five.bars)
+        // Money told and money estimated stand side by side, and the turns neither covers are counted.
+        assertEquals(listOf(listOf("1 Jan 2026, 09:30", "80%", "120", "$30.00 + ≈ $2.00, 2 turns unknown", "1.5k"), listOf("31 Dec 2025, 20:00, before its time", "13%", "0", "", "")), five.rows)
+        assertEquals(listOf(listOf("January 2026", "80%", "1"), listOf("December 2025", "50%", "2")), five.months)
+        // One that has not reset yet, and whose use is not known.
+        assertEquals(listOf("unknown used now, resets tomorrow at 08:00", null, emptyList<Bar>()), full.limits[1].let { listOf(it.now, it.usual, it.bars) })
+        // An account that was deleted: what ran in it is no longer known, and nothing is said of now.
+        val gone = company.goneAccounts().single()
+        assertEquals(listOf("Old key", true, null, listOf("3 Nov 2025, 00:00", "90%", "unknown", "unknown", "unknown")), listOf(gone.name, gone.gone, gone.limits[0].now, gone.limits[0].rows[0]))
+        assertEquals("90% used the one time it reset.", gone.limits[0].usual)
+
+        // A deleted account that is chosen keeps its rows when a later reading fails, says that it is not up to date, and stops saying so when one succeeds.
+        var fails: Exception? = null
+        val past = Reread { fails?.let { throw it }; company.goneAccounts() }
+        fun shown() = past.state.value.let { limitsShown("gone:Old key", it.value, it.failed, full, "Max work", "the live one failed") }
+        assertEquals(null to null, shown())
+        past.once()
+        assertEquals(gone to null, shown())
+        fails = ServeUnavailable("Could not reach Serve.")
+        past.once()
+        assertEquals(gone to "Could not reach Serve.", shown())
+        fails = null
+        past.once()
+        assertEquals(gone to null, shown())
+        // An account that is there is shown from its own reading, and never from what was read of another.
+        assertEquals(full to "late", limitsShown("Max work", null, "gone failed", full, "Max work", "late"))
+        assertEquals(null to null, limitsShown("Spare", null, null, full, "Max work", null))
     }
 
     @Test fun `reasons counted in all are given where no week has any`() = runBlocking {

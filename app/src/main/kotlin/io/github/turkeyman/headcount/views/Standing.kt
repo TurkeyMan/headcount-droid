@@ -37,7 +37,7 @@ private class Act(val id: String, val title: String, val asks: String, val does:
  * put away; `gone` is true where the agent was deleted and its view has nothing left to show.
  */
 @Composable
-fun Standing(company: Company, person: Person, onHandOver: (() -> Unit)? = null, onDone: (gone: Boolean) -> Unit) {
+fun Standing(company: Company, person: Person, onHandOver: (() -> Unit)? = null, onCost: (() -> Unit)? = null, onDone: (gone: Boolean) -> Unit) {
     val c = Hc.colors
     val scope = rememberCoroutineScope()
     val retired = person.state == AgentState.Retired
@@ -93,6 +93,7 @@ fun Standing(company: Company, person: Person, onHandOver: (() -> Unit)? = null,
                     }
                 }
                 if (onHandOver != null) Button("Hand over their work…", Modifier.fillMaxWidth(), enabled = !busy, onTap = onHandOver)
+                if (onCost != null) Button("What their work has cost", Modifier.fillMaxWidth(), enabled = !busy, onTap = onCost)
                 for (act in acts) Button(act.title, Modifier.fillMaxWidth()) { asking = act }
             }
         }

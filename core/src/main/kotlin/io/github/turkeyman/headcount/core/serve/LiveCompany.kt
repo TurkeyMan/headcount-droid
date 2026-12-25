@@ -50,6 +50,8 @@ import io.github.turkeyman.headcount.core.model.ReasonCount
 import io.github.turkeyman.headcount.core.model.SilentAgent
 import io.github.turkeyman.headcount.core.model.StopWeek
 import io.github.turkeyman.headcount.core.model.Stoppages
+import io.github.turkeyman.headcount.core.model.Cost
+import io.github.turkeyman.headcount.core.model.Fullness
 import io.github.turkeyman.headcount.core.TeamWork
 import io.github.turkeyman.headcount.core.model.SessionRef
 import io.github.turkeyman.headcount.core.model.ToldItem
@@ -526,6 +528,13 @@ class LiveCompany private constructor(
             }.toList(),
             asked = tally(given["nudges"] as? JsonObject, ""), unanswered = tally(given["silents"] as? JsonObject, ""))
     }
+
+    override suspend fun cost(of: String, span: String): Cost = costOf(client.read(id, burnPath(of, span)).obj(), zone)
+
+    override suspend fun fullness(account: String): Fullness =
+        fullnessOf(client.read(id, "accounts/" + java.net.URLEncoder.encode(account, "UTF-8").replace("+", "%20") + "/history").obj(), now(), zone)
+
+    override suspend fun goneAccounts(): List<Fullness> = (client.read(id, "usage-history") as? JsonArray).orEmpty().filterIsInstance<JsonObject>().map { fullnessOf(it, now(), zone) }
 
     override val teamWork = object : TeamWork {
         override suspend fun models(): List<Triple<String, String, String>> = client.read(id, "model-options").obj().list("models")

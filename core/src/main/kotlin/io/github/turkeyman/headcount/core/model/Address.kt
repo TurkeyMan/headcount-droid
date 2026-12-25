@@ -7,7 +7,7 @@ package io.github.turkeyman.headcount.core.model
  */
 @JvmInline
 value class Address(val key: String) {
-    enum class Kind(val prefix: String) { Chat("chat"), Ticket("ticket"), Pull("pr"), Article("kb"), Decision("decision"), Stopped("stopped") }
+    enum class Kind(val prefix: String) { Chat("chat"), Ticket("ticket"), Pull("pr"), Article("kb"), Decision("decision"), Stopped("stopped"), Cost("cost"), Limits("limits") }
 
     val kind: Kind? get() = Kind.entries.firstOrNull { key.startsWith(it.prefix + "/") }
 
@@ -35,6 +35,12 @@ value class Address(val key: String) {
 
         /** Where work is stopped and why agents stopped: one view for the whole company. */
         val stopped = Address("stopped/all")
+
+        /** What work has cost: of "all" the company, a project "P:web", a person "@riley", a ticket "T-12" or a session "S-7". */
+        fun cost(of: String = "all") = Address("cost/$of")
+
+        /** How full the limits of the model accounts were each time they reset. */
+        val limits = Address("limits/all")
 
         /** The address a reference written in text opens: "T-425", "@riley", "C-88", "D-14", "kb:slug" or "#186". Null when it is none of these. */
         fun ofRef(ref: String): Address? = when {
