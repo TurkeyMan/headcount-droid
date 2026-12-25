@@ -106,15 +106,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun forgetServe() { session = null; client = null; serve = Serve.None; error = null; if (company?.isSample == false) leaveCompany() }
 
     /**
-     * Takes what was typed as the address of a Serve and offers sign-in there. Nothing is asked of the address first:
-     * a Serve open to the internet answers nobody but a sign-in, so the sign-in itself is what finds it. A remembered
-     * sign-in for it is taken up at once; if the Serve cannot be reached, the sign-in form stays to try again.
+     * Takes what was typed as the address of a Serve and offers sign-in there. A name typed without a port is first
+     * asked where its Serve is, as the web client at that name publishes it. Nothing is asked of the Serve itself: one
+     * open to the internet answers nobody but a sign-in, so the sign-in is what finds it. A remembered sign-in for it
+     * is taken up at once; if the Serve cannot be reached, the sign-in form stays to try again.
      */
     suspend fun findServe(typed: String) = attempt {
-        val origin = ServeAddress.parse(typed)
-        val found = ServeSession(origin, http, credentials) { viewModelScope.launch { ended(origin) } }
+        // A Serve that came of a bare name before still did: it is found again as it was, and reached with the same check.
+        val was = preferences.getString("address", null)
+        val located = if (typed == was && preferences.getBoolean("elsewhere", false)) ServeAddress.Found(ServeAddress.parse(typed), preferences.getBoolean("published", false), elsewhere = true) else ServeAddress.find(typed, ServeAddress.reader(http))
+        val origin = located.origin
+        val found = ServeSession(origin, ServeAddress.elsewhere(http, located), credentials) { viewModelScope.launch { ended(origin) } }
         session = found
-        preferences.edit().putString("address", origin).apply()
+        preferences.edit().putString("address", origin).putBoolean("published", located.published).putBoolean("elsewhere", located.elsewhere).apply()
         serve = Serve.Found(origin)
         if (found.signedIn) try { arrive(found) } catch (_: SignInRequired) {}
     }

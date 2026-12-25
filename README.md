@@ -13,6 +13,8 @@ Open this folder in Android Studio and run the `app` configuration. From a shell
 
 On the first screen, choose **Open the sample company**, where nothing is real or saved, or enter a Serve's address, sign in and choose a company.
 
+For a Serve on the internet its name is enough, such as `headcount.example.com`: the web client at that name says which port its Serve answers on, and the app asks it. An address typed with its port is used as typed.
+
 ### A Serve on your computer
 
 Serve answers only to the host names it is bound to, so the emulator's `10.0.2.2` is refused. Forward the port and use the device's own loopback:
