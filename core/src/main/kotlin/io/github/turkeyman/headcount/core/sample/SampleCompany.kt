@@ -6,6 +6,11 @@ import io.github.turkeyman.headcount.core.Company
 import io.github.turkeyman.headcount.core.TicketWork
 import io.github.turkeyman.headcount.core.tagsOf
 import io.github.turkeyman.headcount.core.model.CodeRef
+import io.github.turkeyman.headcount.core.model.Linked
+import io.github.turkeyman.headcount.core.model.ProofRun
+import io.github.turkeyman.headcount.core.model.SignOff
+import io.github.turkeyman.headcount.core.model.Spend
+import io.github.turkeyman.headcount.core.model.TicketLink
 import io.github.turkeyman.headcount.core.model.Account
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.AgentState
@@ -154,6 +159,11 @@ class SampleCompany : Company {
     private var nextPart = 100
 
     override suspend fun ticket(id: String): TicketDetail? = state.value.tickets.firstOrNull { it.id == id }?.let { changed[id]?.copy(summary = it) ?: detailOf(it) }
+
+    override suspend fun proofLog(run: String) = (1..40).joinToString("\n") { "test $it ... ok" } + "\n\n40 passed, 0 failed"
+
+    /** The sample keeps no pictures. */
+    override suspend fun proofPicture(run: String): ByteArray? = null
 
     override val ticketWork = object : TicketWork {
         private suspend fun held(id: String) = ticket(id) ?: throw IllegalArgumentException("There is no $id.")
@@ -427,6 +437,16 @@ private fun detailOf(t: TicketSummary): TicketDetail {
     val known = t.now != "Sample ticket"
     return TicketDetail(
         mayCode = true,
+        kind = "epic".takeIf { t.id == "T-428" }, due = when (t.id) { "T-431" -> "2026-01-09"; "T-428" -> "2027-03-01"; else -> null }, milestone = "M-2".takeIf { known }, created = "6 d ago", updated = "40 min ago",
+        from = TicketLink("T-412", "Run the merge train for this week", "in progress").takeIf { t.id == "T-437" },
+        folders = if (t.id == "T-431") listOf("D:/work/headcount") else emptyList(),
+        spend = if (t.status == "open") null else Spend("$4.20", "12 turns.\n310k tokens in, 42k out, 2.1M from or to the cache."),
+        issue = ("https://github.com/northwind/headcount/issues/52" to "northwind/headcount#52").takeIf { t.id == "T-433" },
+        links = if (t.id == "T-431") listOf(Linked("kb:deploy-process", "Deploy process", "How it reaches staging"), Linked("C-88", "Client sign-in", null)) else emptyList(),
+        signedOff = SignOff("quinn", "2 d ago", true, "Both rounds answered; CI green on the final head.", listOf("https://github.com/northwind/headcount/pull/186" to "4f2a9c01d3e7b5a6")).takeIf { t.status == "done" },
+        runs = if (t.status in setOf("review", "done")) listOf(
+            ProofRun("R-9", "npm test", 0, "D:/work/headcount", t.assignee ?: "morgan", "1 h ago", 94, "Full suite passes on the final head", null, "test 39 ... ok\ntest 40 ... ok\n\n40 passed, 0 failed", true, false),
+            ProofRun("R-8", "npm run lint", 1, "D:/work/headcount", t.assignee ?: "morgan", "3 h ago", 12, null, "Before the fix.", "src/a.ts:3 unused variable\n1 problem", false, false)) else emptyList(),
         code = when (t.id) { "T-431" -> listOf("186"); "T-428" -> listOf("7", "9"); else -> emptyList() }.map { CodeRef(it, 1, pull = "https://github.com/northwind/headcount/pull/$it") },
         summary = t,
         priority = if (t.id in setOf("T-431", "T-428", "T-425")) "high" else "normal",

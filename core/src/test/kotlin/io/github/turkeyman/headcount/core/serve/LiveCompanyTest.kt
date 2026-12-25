@@ -10,6 +10,9 @@ import io.github.turkeyman.headcount.core.othersWork
 import io.github.turkeyman.headcount.core.statusChoices
 import io.github.turkeyman.headcount.core.ticketForm
 import io.github.turkeyman.headcount.core.model.ItemState
+import io.github.turkeyman.headcount.core.model.Linked
+import io.github.turkeyman.headcount.core.model.ProofRun
+import io.github.turkeyman.headcount.core.model.SignOff
 import io.github.turkeyman.headcount.core.settings.Input
 import io.github.turkeyman.headcount.core.model.Memory
 import io.github.turkeyman.headcount.core.model.MemoryText
@@ -87,12 +90,19 @@ class LiveCompanyTest {
                     path == "/api/company/acme/conversation/C-5" -> ok("""{"id":"C-5","messages":[{"id":90,"author":"@ada","at":"2026-01-01T11:50:00Z","body":"nearly"}]}""")
                     path == "/api/company/acme/ticket/T-3" -> ok("""{"ref":"T-3","title":"Build it","status":"in_progress","assignee":"@ada","owner":"@morgan","priority":"high","now":"Half done","tags":["web"],"project":"P:web",
                         "brief":"## Problem\nIt is missing.\n\nBuild it.","result":null,"parent":{"ref":"T-1","title":"Epic","status":"in_progress"},"review":{"round":2,"reviewer":"@morgan","submitted_at":null,"criteria":[{"id":"clear-text","text":"Plain words"}],"result":{"verdict":"changes_requested","summary":"One thing","findings":[{"priority":"high","location":"a.kt:3","change":"Rename it"}]}},"items":[{"kind":"scope","text":"Sub","state":"open","outcome":null,"sub":{"ref":"T-4","title":"Part","status":"open"}},{"id":31,"kind":"scope","text":"The thing","state":"done","outcome":"Built"},{"id":32,"kind":"check","text":"Tests pass","state":"open","outcome":null}],"kind":"task","label":"build","due_at":"2026-02-01T00:00:00Z","can_edit_code_refs":true,"forge_issue":{"issue_url":"https://github.com/o/r/issues/5"},
+                        "milestone":"M-2","created_at":"2026-01-01T06:00:00Z","updated_at":"2026-01-01T11:00:00Z","origin":{"ref":"T-2","title":"Before","status":"done"},"workdirs":["D:/work/r"],
+                        "spend":{"turns":12,"unpriced":2,"uncounted":0,"cost_usd":4.2,"tokens_in":310000,"tokens_out":42100,"cache_read":2000000,"cache_write":100000,"estimate":true,"api_estimate":{"usd":0.05,"covered_turns":2}},
+                        "links":[{"ref":"kb:deploy","title":"Deploying","note":"How it ships"},{"ref":"V-4","title":null,"note":"Command result R-7"}],
+                        "sign_off":{"by":"@morgan","at":"2026-01-01T11:00:00Z","mode":"review","reason":"Both rounds answered.","heads":[{"pr":"https://github.com/o/r/pull/12","head":"4f2a9c01d3e7b5a6"}]},
+                        "command_results":[{"id":7,"command":"npm test","exit_code":1,"cwd":"D:/work/r","by":"@ada","started_at":"2026-01-01T10:00:00Z","ended_at":"2026-01-01T10:02:10Z","item_id":32,"note":"","tail":"1 failed","original_bytes":9000,"screenshot_mime":"image/png"}],
                         "depends_on":[{"ref":"T-2"}],"code_refs":[{"id":4,"version":2,"pr_url":"https://github.com/o/r/pull/12","branch":"refs/heads/build","title":null}],"log":{"total":1,"entries":[{"at":"2026-01-01T09:00:00Z","by":"@ada","body":"started"}]}}""")
                     path == "/api/company/acme/session/S-9/record?tail=300" -> ok("""{"total":9,"entries":[{"n":5,"kind":"text","role":"user","name":null,"text":"Go on"},{"n":6,"kind":"call","role":null,"name":"Bash","text":"{\"command\":\"npm test\"}"},{"n":7,"kind":"result","role":null,"name":"Bash","text":"ok"},{"n":8,"kind":"text","role":"assistant","name":null,"text":"Done"}],"live":{"omitted":2,"entries":[{"key":"k1","kind":"call","name":"Read","text":"a.kt","truncated":true}]}}""")
                     path == "/api/company/acme/session/S-9/notices?limit=50" -> ok("""{"more":true,"notices":[{"id":31,"kind":"notice","text":"T-3 was moved.","urgent":true,"state":"waiting","received_at":"2026-01-01T09:00:00Z"},{"id":30,"kind":"typed","from":"@manu","text":"Stop","state":"taken","entry":null,"live_key":null,"received_at":"2026-01-01T11:59:00Z"},{"id":29,"kind":"notice","text":"Old","state":"taken","entry":4,"received_at":"2026-01-01T11:59:00Z"}]}""")
                     path == "/api/company/acme/session/S-8/record?tail=300" -> ok("""{"total":1,"entries":[{"n":1,"kind":"text","role":"assistant","name":null,"text":"Earlier"}]}""")
                     path == "/api/company/acme/staff/ada/activity" -> ok("""{"member":"ada","events":[{"id":2,"at":"2026-01-01T11:30:00Z","summary":"T-3: half done","refs":["T-3"]},{"id":1,"at":"2026-01-01T09:00:00Z","summary":"Started T-3","refs":["T-3"]}],"older":null}""")
                     path == "/api/company/acme/attachment/A-4" -> MockResponse().setBody(okio.Buffer().write(byteArrayOf(-119, 80, 78, 71, 0, -1)))
+                    path == "/api/company/acme/command-result/7/log" -> ok("all of it\n1 failed")
+                    path == "/api/company/acme/command-result/7/screenshot" -> MockResponse().setBody(okio.Buffer().write(byteArrayOf(-119, 80, 78, 71)))
                     path == "/api/company/acme/ticket/T-99" -> MockResponse().setResponseCode(400).setBody("""{"error":"No such ticket"}""")
                     path == "/api/company/acme/projects" -> ok("""{"projects":[{"slug":"web","name":"Web","status":"active","health":"green","now":"Going well","lead":"@morgan"}]}""")
                     path == "/api/company/acme/pr-policy" -> ok("""{"company":5}""")
@@ -227,6 +237,24 @@ class LiveCompanyTest {
             ticket.review!!.let { listOf(it.round, it.reviewer, it.verdict, it.note, it.findings, it.criteria) })
         assertEquals("1 Jan 09:00", ticket.log.single().at.let { if (it.length == 5) "1 Jan $it" else it })
         assertNull(company.ticket("T-99"))
+    }
+
+    @Test fun `a ticket says what it cost, what proves it and who signed it off`() = runBlocking {
+        val company = open()
+        val ticket = company.ticket("T-3")!!
+        assertEquals(listOf(null, "2026-02-01", "M-2", "build", "6 h ago", "1 h ago"), ticket.run { listOf(kind, due, milestone, label, created, updated) })
+        assertEquals(listOf(false, true), listOf(ticket.late("2026-02-01"), ticket.late("2026-02-02")))
+        assertEquals(listOf("T-2", listOf("D:/work/r"), "https://github.com/o/r/issues/5" to "o/r#5"), listOf(ticket.from?.id, ticket.folders, ticket.issue))
+        assertEquals("≈ $4.20", ticket.spend!!.says)
+        assertEquals("12 turns.\n310k tokens in, 42k out, 2.1M from or to the cache.\nA turn that several chats woke is shared evenly between them.\n2 of them told no price; at API prices, 2 of those would come to about $0.0500.", ticket.spend!!.more)
+        // What a run left in the vault stands with the run, not among the links.
+        assertEquals(listOf(Linked("kb:deploy", "Deploying", "How it ships")), ticket.links)
+        assertEquals(SignOff("morgan", "1 h ago", true, "Both rounds answered.", listOf("https://github.com/o/r/pull/12" to "4f2a9c01d3e7b5a6")), ticket.signedOff)
+        assertEquals(ProofRun("7", "npm test", 1, "D:/work/r", "ada", "1 h 57 m ago", 130, "Tests pass", null, "1 failed", true, true), ticket.runs.single())
+        assertEquals("2 min", ticket.runs.single().lasted)
+        assertEquals("all of it\n1 failed", company.proofLog("7"))
+        assertEquals(4, company.proofPicture("7")!!.size)
+        assertNull(company.proofPicture("8"))
     }
 
     @Test fun `a ticket is made and changed through forms that send only what was changed`() = runBlocking {

@@ -30,6 +30,10 @@ import io.github.turkeyman.headcount.core.settings.SettingsPage
 import io.github.turkeyman.headcount.core.model.ReviewRound
 import io.github.turkeyman.headcount.core.model.TicketLink
 import io.github.turkeyman.headcount.core.model.CodeRef
+import io.github.turkeyman.headcount.core.model.Linked
+import io.github.turkeyman.headcount.core.model.ProofRun
+import io.github.turkeyman.headcount.core.model.SignOff
+import io.github.turkeyman.headcount.core.model.Spend
 import io.github.turkeyman.headcount.core.TicketWork
 import io.github.turkeyman.headcount.core.tagsOf
 import io.github.turkeyman.headcount.core.model.Picture
@@ -486,6 +490,19 @@ class LiveCompany private constructor(
             },
             code = t.list("code_refs").map { CodeRef(it.text("id"), it.int("version"), it.textOrNull("repo_url"), it.textOrNull("local_path"), it.textOrNull("branch"), it.textOrNull("base_ref"), it.textOrNull("pr_url"), it.textOrNull("title")) },
             mayCode = t.flag("can_edit_code_refs"),
+            kind = t.textOrNull("kind")?.takeIf { it != "task" }, due = t.textOrNull("due_at")?.take(10), milestone = t.textOrNull("milestone"), label = t.textOrNull("label"),
+            created = t.textOrNull("created_at")?.let(::ago).orEmpty(), updated = t.textOrNull("updated_at")?.let(::ago).orEmpty(),
+            from = (t["origin"] as? JsonObject)?.let(::link), folders = t.strings("workdirs"), spend = spendOf(t["spend"] as? JsonObject),
+            issue = (t["forge_issue"] as? JsonObject)?.textOrNull("issue_url")?.let { it to it.removePrefix("https://github.com/").replace("/issues/", "#") },
+            // What a run left in the vault is linked as well, and stands with the run already.
+            links = t.list("links").filter { !RUN_LINK.matches(it.text("note")) }.map { Linked(it.text("ref"), it.text("title"), it.textOrNull("note")) },
+            signedOff = (t["sign_off"] as? JsonObject)?.let { s -> SignOff(s.text("by").removePrefix("@"), ago(s.text("at")), s.text("mode") != "author", s.textOrNull("reason"), s.list("heads").map { it.text("pr") to it.text("head") }) },
+            runs = t.list("command_results").map { run ->
+                ProofRun(run.text("id"), run.text("command"), run.int("exit_code"), run.text("cwd"), run.text("by").removePrefix("@"), ago(run.text("ended_at")),
+                    instant(run.text("started_at"))?.let { began -> instant(run.text("ended_at"))?.let { Duration.between(began, it).seconds } } ?: 0,
+                    t.list("items").firstOrNull { it.text("id") == run.text("item_id") && run.textOrNull("item_id") != null }?.text("text"), run.textOrNull("note"), run.text("tail"),
+                    run.long("original_bytes") > run.text("tail").length, run.textOrNull("screenshot_mime") != null)
+            },
             prs = t.list("code_refs").mapNotNull { PULL.find(it.textOrNull("pr_url").orEmpty())?.groupValues?.get(1) },
             dependsOn = t.list("depends_on").map { it.text("ref") },
             waiting = waitingOn(t.text("ref"), t.textOrNull("assignee")?.removePrefix("@")),
@@ -502,6 +519,25 @@ class LiveCompany private constructor(
                     review.list("criteria").map { "${it.text("id")}: ${it.text("text")}" })
             },
         )
+    }
+
+    override suspend fun proofLog(run: String): String = client.file(id, "command-result/$run/log").toString(Charsets.UTF_8)
+
+    override suspend fun proofPicture(run: String): ByteArray? = try { client.file(id, "command-result/$run/screenshot") } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+
+    /** A sum of turns as Serve gives it, in words. Some programs report money for each turn, others only tokens; what is missing is said. Null where nothing was spent yet. */
+    private fun spendOf(sum: JsonObject?): Spend? {
+        val turns = sum?.int("turns") ?: 0
+        if (sum == null || turns == 0) return null
+        val unpriced = sum.int("unpriced"); val uncounted = sum.int("uncounted"); val guess = sum["api_estimate"] as? JsonObject
+        val tokens = if (turns > uncounted) "${count(sum.long("tokens_in"))} tokens in, ${count(sum.long("tokens_out"))} out" else null
+        val turnWords = count(turns, "turn")
+        return Spend(
+            (if (sum.flag("estimate")) "≈ " else "") + (if (turns > unpriced) money(sum.double("cost_usd")) else tokens ?: turnWords),
+            listOfNotNull(turnWords, tokens?.let { "$it, ${count(sum.long("cache_read") + sum.long("cache_write"))} from or to the cache" },
+                "A turn that several chats woke is shared evenly between them".takeIf { sum.flag("estimate") },
+                if (unpriced > 0) "$unpriced of them told no price" + (guess?.value("usd")?.let { "; at API prices, ${guess.int("covered_turns")} of those would come to about ${money(guess.double("usd"))}" } ?: "") else null,
+                if (uncounted > 0) "$uncounted of them told no tokens" else null).joinToString(".\n") + ".")
     }
 
     override val ticketWork = object : TicketWork {
@@ -625,6 +661,11 @@ class LiveCompany private constructor(
         }
 
         private fun count(n: Int, what: String) = "$n $what" + if (n == 1) "" else "s"
+        private val RUN_LINK = Regex("^Command result R-\\d+$")
+
+        /** A number of tokens, short: "1.2M", "45k". */
+        internal fun count(n: Long): String = if (n >= 1_000_000) String.format(java.util.Locale.ROOT, "%.1fM", n / 1e6) else if (n >= 1_000) "${Math.round(n / 1e3)}k" else n.toString()
+        internal fun money(n: Double): String = "$" + String.format(java.util.Locale.ROOT, if (n > 0 && n < 0.1) "%.4f" else "%.2f", n)
     }
 }
 
