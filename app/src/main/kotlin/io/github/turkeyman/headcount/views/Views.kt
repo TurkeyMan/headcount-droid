@@ -169,6 +169,7 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
                     Address.Kind.Decision -> now.decisions.firstOrNull { it.id == address.id }?.let { DecisionView(company, now, it, open) }
                     Address.Kind.Article -> ArticleView(company, address.id, open)
                     Address.Kind.Pull -> PullView(now, address.id, open)
+                    Address.Kind.Stopped -> StoppedView(company, open)
                     null -> Missing(address)
                 }
             }

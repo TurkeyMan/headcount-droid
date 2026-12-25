@@ -73,6 +73,32 @@ data class Person(
     val live: Boolean = false,
 )
 
+/** A ticket that is blocked: [why], in its holder's words, and [asks], who or what can settle it. */
+data class BlockedTicket(val ticket: String, val title: String, val why: String?, val asks: String?, val assignee: String?, val since: String)
+
+/** An agent who stopped with work in hand and did not say why. [told] is who was told of it; null is their manager. */
+data class SilentAgent(val who: String, val ticket: String?, val title: String?, val told: String?, val since: String)
+
+/** How often a reason for stopping was given: in the last 7 days, and in all. */
+data class ReasonCount(val reason: String, val week: Int, val total: Int)
+
+/** One week of stopping: how often each reason was given in it, by the reason's words; a reason not given is not there. */
+data class StopWeek(val label: String, val counts: Map<String, Int>)
+
+/**
+ * Where work is stopped now and why agents stopped. [weeks] are consecutive, the latest last, and count the reasons
+ * in [reasons], which stand in the order a chart draws them. [others] is what was written in their own words.
+ * [asked] counts the times an agent who stopped with work in hand was asked why, and [unanswered] those not answered.
+ */
+data class Stoppages(val blocked: List<BlockedTicket>, val silent: List<SilentAgent>, val reasons: List<ReasonCount>, val others: List<ReasonCount>,
+                     val weeks: List<StopWeek>, val asked: ReasonCount, val unanswered: ReasonCount) {
+    /** Whether a reason was ever given. The counts are shown then, whatever the weeks hold: they may reach back further than the weeks do. */
+    val counted: Boolean get() = reasons.any { it.total > 0 || it.week > 0 }
+
+    /** Whether any week has something to draw. */
+    val charted: Boolean get() = weeks.any { it.counts.isNotEmpty() }
+}
+
 /** A pool that workers are started from: a role any number can hold for as long as their work lasts. */
 data class Pool(val id: String, val title: String)
 
