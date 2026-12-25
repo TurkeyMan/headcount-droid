@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.Unsent
 import io.github.turkeyman.headcount.core.sample.SampleCompany
 import io.github.turkeyman.headcount.core.serve.CompanyEntry
 import io.github.turkeyman.headcount.core.serve.ServeAddress
@@ -53,6 +54,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private var live: CoroutineScope? = null
 
     var company by mutableStateOf<Company?>(null); private set
+    /** What the reader typed and did not send in the company that is open, kept on this device. The sample company has its own, so that this can be tried there. */
+    var unsent: Unsent = Unsent(); private set
+    private fun unsentAt(key: String) = Unsent(object : Notebook {
+        override fun read() = preferences.getString(key, null)
+        override fun write(text: String) { preferences.edit().putString(key, text).apply() }
+    })
     var serve by mutableStateOf<Serve>(Serve.None); private set
     var busy by mutableStateOf(false); private set
     /** Why the last thing asked for did not happen, in words for the person. */
@@ -66,13 +73,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     init {
         // The sample company comes back if it was what was open; a Serve is asked for again.
-        if (preferences.getBoolean("sample", false)) company = SampleCompany()
+        if (preferences.getBoolean("sample", false)) { unsent = unsentAt("unsent:sample"); company = SampleCompany() }
         if (lastAddress.isNotEmpty()) viewModelScope.launch { findServe(lastAddress) }
     }
 
     fun chooseTheme(name: String) { theme = name; preferences.edit().putString("theme", name).apply() }
 
-    fun openSample() { leaveCompany(); company = SampleCompany(); preferences.edit().putBoolean("sample", true).apply() }
+    fun openSample() { leaveCompany(); unsent = unsentAt("unsent:sample"); company = SampleCompany(); preferences.edit().putBoolean("sample", true).apply() }
 
     fun leaveCompany() { company = null; live?.cancel(); live = null; preferences.edit().putBoolean("sample", false).remove("company").apply() }
 
@@ -97,7 +104,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             override fun read() = preferences.getString(key, null)
             override fun write(text: String) { preferences.edit().putString(key, text).apply() }
         }
-        try { company = LiveCompany.open(client ?: throw SignInRequired(), entry, scope, notes = notes) } catch (e: Exception) { scope.cancel(); throw e }
+        val typed = "unsent:${held.origin}:${(serve as? Serve.SignedIn)?.user}:${entry?.id ?: ONLY}"
+        val opened = try { LiveCompany.open(client ?: throw SignInRequired(), entry, scope, notes = notes) } catch (e: Exception) { scope.cancel(); throw e }
+        // Unsent text is kept apart in the same way, and is read before the company shows.
+        unsent = unsentAt(typed)
+        company = opened
         live = scope
         openId = entry?.id
         preferences.edit().putBoolean("sample", false).putString("company", entry?.id ?: ONLY).apply()

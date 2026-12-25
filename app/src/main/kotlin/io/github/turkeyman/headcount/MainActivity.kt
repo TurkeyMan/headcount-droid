@@ -38,7 +38,9 @@ class MainActivity : ComponentActivity() {
                 val company = model.company
                 if (company == null) ConnectScreen(model)
                 else {
-                    val workspace = rememberSaveable(company, saver = Workspace.Saver) { Workspace() }
+                    // What was typed and not sent the last time the app was open is there again.
+                    val unsent = model.unsent
+                    val workspace = rememberSaveable(company, saver = Workspace.saver(unsent)) { Workspace(unsent = unsent) }
                     Shell(company, workspace, model.theme, model::chooseTheme, model.others, { entry -> lifecycleScope.launch { model.switchTo(entry) } }, model::signInAgain, model.error, model::leaveCompany)
                 }
             }

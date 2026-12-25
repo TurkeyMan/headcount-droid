@@ -11,6 +11,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.draw.rotate
+import io.github.turkeyman.headcount.core.Unsent
 import io.github.turkeyman.headcount.core.model.TicketLink
 import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.core.model.Talk
@@ -166,7 +167,7 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
                 when (described.kind ?: address.kind.takeIf { it == Address.Kind.Ticket }) {
                     Address.Kind.Chat -> ChatView(company, now, address, described.person, workspace, open)
                     Address.Kind.Ticket -> TicketView(company, address.id, workspace, open)
-                    Address.Kind.Decision -> now.decisions.firstOrNull { it.id == address.id }?.let { DecisionView(company, now, it, open) }
+                    Address.Kind.Decision -> now.decisions.firstOrNull { it.id == address.id }?.let { DecisionView(company, now, it, workspace, open) }
                     Address.Kind.Article -> ArticleView(company, address.id, open)
                     Address.Kind.Pull -> PullView(now, address.id, open)
                     Address.Kind.Stopped -> StoppedView(company, open)
@@ -331,9 +332,14 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
                 var refused by remember { mutableStateOf<String?>(null) }
                 refused?.let { Box(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) { Callout(Tone.Failed) { T(it, lines = 4) } } }
                 stopNote?.let { T(it, Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, c.ink2, lines = 3) }
-                Composer(off = retiredNote, draft = workspace.drafts["tell:" + address.key].orEmpty(), onDraft = { workspace.drafts["tell:" + address.key] = it }, hint = "Type into the session", onStop = onStop, stopping = stopping) { text ->
-                    workspace.drafts.remove("tell:" + address.key); refused = null
-                    scope.launch { try { company.tell(person!!.handle, text) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { refused = "Not typed in: " + (e.message ?: "no answer") } }
+                workspace.doubts["tell:" + address.key]?.let { Box(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) { Callout(Tone.Waiting) { T(it, lines = 4) } } }
+                Composer(off = retiredNote, draft = workspace.drafts["tell:" + address.key].orEmpty(), onDraft = { workspace.typed("tell:" + address.key, it) }, hint = "Type into the session", onStop = onStop, stopping = stopping) { text ->
+                    refused = null
+                    scope.launch {
+                        try { workspace.send("tell:" + address.key, text, "This may not have been typed in. Check the session before sending it again.") { company.tell(person!!.handle, text) } }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) { refused = (if (Unsent.refused(e)) "Not typed in: " else "No word of whether it was typed in: ") + (e.message ?: "no answer") }
+                    }
                 }
             }
             "context" -> ContextFace(company, now, person!!, open, Modifier.weight(1f))
@@ -374,22 +380,24 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
                 val pick = rememberPicturePicker(Picture.MOST - pictures.size) { picked, why -> pictures = (pictures + picked).take(Picture.MOST); refusedPost = why }
                 PictureTray(pictures) { pictures = pictures - it }
                 stopNote?.let { T(it, Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, c.ink2, lines = 3) }
-                Composer(off = retiredNote, draft = workspace.drafts[address.key].orEmpty(), onDraft = { workspace.drafts[address.key] = it }, hint = "Message " + (person?.name ?: if (talk.peer) "their company" else "the group"),
+                workspace.doubts[address.key]?.let { Box(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) { Callout(Tone.Waiting) { T(it, lines = 4) } } }
+                Composer(off = retiredNote, draft = workspace.drafts[address.key].orEmpty(), onDraft = { workspace.typed(address.key, it) }, hint = "Message " + (person?.name ?: if (talk.peer) "their company" else "the group"),
                     onAttach = pick.takeIf { !talk.peer && pictures.size < Picture.MOST }, withPictures = pictures.isNotEmpty(), onStop = onStop, stopping = stopping) { text ->
                     // The message stands in the chat at once and the field clears. If the company refuses it, it is taken
                     // out and the words and pictures go back to be sent again.
                     val going = pictures
                     val sent = Message(-System.nanoTime(), company.me.handle, "", (listOf(text).filter { it.isNotEmpty() } + going.map { "(picture: ${it.picture.name})" }).joinToString("\n\n")) to (latest.lastOrNull()?.id ?: 0L)
-                    workspace.drafts.remove(address.key); refusedPost = null; pointed = null; pictures = emptyList()
+                    // Pictures are not kept on the device, so text that comes back after the app went says they are to be added again.
+                    val doubt = "This may not have been sent. Check the chat before sending it again." + if (going.isEmpty()) "" else " Its pictures were not kept; add them again."
+                    refusedPost = null; pointed = null; pictures = emptyList()
                     sending = sending + sent
                     scope.launch {
-                        try { company.post(address, text, going.map { it.picture }) }
+                        try { workspace.send(address.key, text, doubt) { company.post(address, text, going.map { it.picture }) } }
                         catch (e: kotlinx.coroutines.CancellationException) { throw e }
                         catch (e: Exception) {
                             sending = sending - sent
-                            if (workspace.drafts[address.key].isNullOrEmpty()) workspace.drafts[address.key] = text
                             if (pictures.isEmpty()) pictures = going
-                            refusedPost = "Not sent: " + (e.message ?: "no answer")
+                            refusedPost = (if (Unsent.refused(e)) "Not sent: " else "No word of whether it was sent: ") + (e.message ?: "no answer")
                         }
                     }
                 }
@@ -527,10 +535,15 @@ private fun Composer(draft: String, onDraft: (String) -> Unit, hint: String, onA
  * is folded under them. A choice is picked and then confirmed, because an answer is acted on and a thumb slips.
  */
 @Composable
-private fun DecisionView(company: Company, now: Snapshot, decision: Decision, open: (Address) -> Unit) {
+private fun DecisionView(company: Company, now: Snapshot, decision: Decision, workspace: Workspace, open: (Address) -> Unit) {
     val c = Hc.colors
-    var chosen by rememberSaveable(decision.id) { mutableStateOf(-1) }
-    var note by rememberSaveable(decision.id) { mutableStateOf("") }
+    // The choice and the note are unsent text like any other, kept as the number of the choice and then the note.
+    val key = "answer:" + decision.id
+    val kept = workspace.drafts[key]
+    val chosen = kept?.substringBefore('\n')?.toIntOrNull() ?: -1
+    val note = kept?.substringAfter('\n', "").orEmpty()
+    fun keep(choice: Int, words: String) = workspace.typed(key, if (choice < 0 && words.isEmpty()) "" else "$choice\n$words")
+    var refused by remember(decision.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)).verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -542,7 +555,7 @@ private fun DecisionView(company: Company, now: Snapshot, decision: Decision, op
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             decision.choices.forEachIndexed { index, choice ->
                 val on = index == chosen
-                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(if (on) c.selected else c.raised, Shape).border(Dim.line, c.lineStrong, Shape).tap { chosen = index }.padding(horizontal = 14.dp, vertical = 10.dp),
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(if (on) c.selected else c.raised, Shape).border(Dim.line, c.lineStrong, Shape).tap { keep(index, note) }.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     T(('a' + index) + ")", Modifier.width(26.dp), Hc.type.mono.copy(fontWeight = FontWeight.Bold), if (on) c.selectedInk else c.ink3)
                     T(choice, Modifier.weight(1f), Hc.type.strong, if (on) c.selectedInk else c.ink, lines = 4)
@@ -550,9 +563,20 @@ private fun DecisionView(company: Company, now: Snapshot, decision: Decision, op
                 }
             }
         }
-        Field(note, { note = it }, "Note (optional)", hint = "Anything ${now.person(decision.from)?.name ?: "they"} should know", lines = 4)
-        Button(if (chosen < 0) "Pick an answer" else "Answer ${'a' + chosen})", Modifier.fillMaxWidth(), primary = true, enabled = chosen >= 0) {
-            scope.launch { company.answer(decision.id, chosen, note) }
+        Field(note, { keep(chosen, it) }, "Note (optional)", hint = "Anything ${now.person(decision.from)?.name ?: "they"} should know", lines = 4)
+        workspace.doubts[key]?.let { Callout(Tone.Waiting) { T(it, lines = 4) } }
+        refused?.let { Callout(Tone.Failed) { T(it, lines = 4) } }
+        Button(if (chosen < 0) "Pick an answer" else "Answer ${'a' + chosen})", Modifier.fillMaxWidth(), primary = true, enabled = chosen >= 0 && chosen < decision.choices.size) {
+            val answer = "$chosen\n$note"
+            val choice = chosen
+            val words = note
+            refused = null
+            scope.launch {
+                // An answer is a choice with its note, and comes back whole or not at all: never put before another.
+                try { workspace.send(key, answer, "This may not have been answered. Check before answering again.", whole = true) { company.answer(decision.id, choice, words) } }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { refused = (if (Unsent.refused(e)) "Not answered: " else "No word of whether it was answered: ") + (e.message ?: "no answer") }
+            }
         }
         if (decision.context.isNotEmpty()) Section("Context", startOpen = false) { Markdown(decision.context, open, color = c.ink2) }
     }
