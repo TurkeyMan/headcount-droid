@@ -35,6 +35,45 @@ class SessionTest {
         assertEquals(StepIs.Tool("fetch", "fetch · web", "https://x.test", listOf(StepField("url", "https://x.test"))), stepOf("mcp__web__fetch", """{"url":"https://x.test"}"""))
     }
 
+    @Test fun `an action taken through its group reads as the action itself`() {
+        val given = """"ticket":"T-1","message":"Words","conversation":"C-7""""
+        val groups = """
+            ticket: list>ticket_list create>ticket_create issue_file note>ticket_note item_add item_set sign_off>ticket_sign_off link>link_add code_ref_add code_ref_update code_ref_remove record_command command_result>command_result_view templates>template_list template_define finalisation_get>finalisation_metadata_get finalisation_artifact>finalisation_artifact_record finalisation_plan>finalisation_plan_record finalisation_observation>finalisation_observation_record
+            review: request>review_request get>review_get submit>review_submit rebase>review_rebase land_review land_assert_rebase land_request land_status
+            forge: pr_create pr_get pr_update pr_comments pr_comment pr_thread_resolve pr_close pr_merge ci_runs>forge_ci_runs ci_artifacts>forge_ci_artifacts releases>forge_releases download>forge_artifact_download read_status>forge_artifact_status op_status>forge_op_status issues>forge_issues issue_get>forge_issue_get issue_comment>forge_issue_comment issue_close>forge_issue_close connection_get>forge_connection_get connection_set>forge_connection_set account_stage>forge_account_stage connection_clear>forge_connection_clear project_repository_set>forge_project_repository_set ci_policy_set>forge_ci_policy_set pr_policy_set
+            worktree: create>worktree_create push>worktree_push fetch>worktree_fetch status>worktree_status remove>worktree_remove request>worktree_request
+            conversation: open>conv_open list>conv_list invite>conv_invite edit>conv_edit conclude>conv_conclude image>attachment_view
+            ask: decision>ask_decision assistance>ask_assistance escalate answer>decision_answer list>decision_list get>decision_get revise>decision_revise withdraw>decision_withdraw
+            notices: inbox subscribe subscriptions unsubscribe events>events_recent broadcast>broadcast_notice broadcast_wake
+            kb: write>kb_write history>kb_history archive>kb_archive tags>tags_list query>knowledge_query
+            memory: get>context_get set>context_set delete>context_delete
+            vault: store>vault_store search>vault_search fetch>vault_fetch
+            project: list>project_list status>project_status define>project_define milestone>milestone_set
+            staff: who_knows list>staff_list org_chart expertise>expertise_set accounts>account_list worker_spawn retire>staff_retire restore>staff_restore hire>staff_hire set>staff_set pause>staff_pause delete>staff_delete seat>seat_assign position_define position_clone position_delete account_define account_delete guidance_set>startup_guidance_set guidance_backfill>startup_homes_backfill
+            session: record_read record_query list>sessions_list summary>sessions_summary stoppages handover_give handover>session_handover staff_handover effort>session_effort switch>session_switch interrupt>session_interrupt input>session_input host_pause host_restart""".trim().lines().map { it.trim().split(": ") }
+        for ((group, actions) in groups) for (one in actions.split(" ")) {
+            val action = one.substringBefore('>')
+            val tool = one.substringAfter('>')
+            val plain = stepOf("mcp__harness__$tool", "{$given}")
+            // What the action is given comes in `args`, beside the action, or in `args` as text; and the action may go by its own name.
+            val asText = "{$given}".replace("\"", "\\\"")
+            for (input in listOf("""{"action":"$action","args":{$given}}""", """{"action":"$action",$given}""", """{"action":"$action","args":"$asText"}""", """{"action":"$tool","args":{$given}}"""))
+                assertEquals("$group $input", plain, stepOf("mcp__headcount__$group", input))
+            assertEquals("$group without its server", plain, stepOf(group, """{"action":"$action","args":{$given}}"""))
+        }
+        assertEquals(StepIs.Said("riley", "Hello"), stepOf("mcp__headcount__conversation", """{"action":"open","args":{"members":["riley"],"message":"Hello"}}"""))
+        assertEquals(StepIs.Status("T-3", "Running tests"), stepOf("mcp__headcount__session", """{"action":"status_update","args":{"text":"Running tests","ticket":"T-3"}}"""))
+        for (args in listOf("""{"action":"pr_get"}""", """"{\"action\":\"pr_get\"}""""))
+            assertEquals("forge pr_get", (stepOf("mcp__headcount__forge", """{"action":"help","args":$args}""") as StepIs.Headcount).subject)
+        val help = stepOf("mcp__headcount__forge", """{"action":"help"}""") as StepIs.Headcount
+        assertEquals(listOf("Look up how to use", "forge"), listOf(help.label, help.subject))
+        // One this app has not heard of, or a call that names none, is still read.
+        for (step in listOf(stepOf("mcp__headcount__forge", """{"action":"wiki_page","args":{"name":"Home"}}"""), stepOf("mcp__headcount__forge", """{"args":{}}"""),
+            stepOf("mcp__headcount__vault", """{"action":"toString"}"""))) assertTrue(step is StepIs.Headcount)
+        // A tool of another server that happens to share a group's name is not Headcount's.
+        assertTrue(stepOf("mcp__other__memory", """{"action":"get"}""") is StepIs.Tool)
+    }
+
     @Test fun `steps are grouped, with words to others and notes standing on their own unless they failed`() {
         val parts = gathered(listOf(
             call(1, "Read", """{"file_path":"a"}"""), call(2, "Read", """{"file_path":"b"}"""), result(3, "Read", "B"), result(4, "Bash", "stray"),
