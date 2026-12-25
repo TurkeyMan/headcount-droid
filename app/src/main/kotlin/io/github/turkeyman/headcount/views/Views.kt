@@ -170,6 +170,8 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
                     Address.Kind.Article -> ArticleView(company, address.id, open)
                     Address.Kind.Pull -> PullView(now, address.id, open)
                     Address.Kind.Stopped -> StoppedView(company, open)
+                    Address.Kind.Cost -> CostView(company, address.id, open)
+                    Address.Kind.Limits -> LimitsView(company, now)
                     null -> Missing(address)
                 }
             }
@@ -395,7 +397,8 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
     }
     viewing?.let { id -> if (images.isNotEmpty()) ImageViewer(images, id, company::image) { viewing = null } }
     if (standing && person != null) Sheet(person.name, { standing = false }) {
-        Standing(company, person, onHandOver = { standing = false; workspace.fill(scope, "${person.name} cannot hand over now") { handOverForm(company, person) } }.takeIf { handsOver(company, person) }) { gone -> standing = false; if (gone) workspace.close(address) }
+        Standing(company, person, onHandOver = { standing = false; workspace.fill(scope, "${person.name} cannot hand over now") { handOverForm(company, person) } }.takeIf { handsOver(company, person) },
+            onCost = { standing = false; open(Address.cost("@" + person.handle)) }.takeIf { person.kind == PersonKind.Agent }) { gone -> standing = false; if (gone) workspace.close(address) }
     }
     if (choosing && person != null) Sheet("Model for ${person.name}", { choosing = false }) { ModelPicker(company, person) { choosing = false } }
     talk.about?.takeIf { changing && person == null }?.let { about ->
@@ -641,10 +644,11 @@ private fun TicketView(company: Company, id: String, workspace: Workspace, open:
         }
         // What it has cost, with the whole of it under the sum: what was counted, and what no program told.
         ticket.spend?.let { spend ->
-            Callout(Tone.None) {
+            Callout(Tone.None, onTap = { open(Address.cost(id)) }) {
                 T("SPENT", style = Hc.type.heading, color = c.ink3)
                 T(spend.says, style = Hc.type.strong)
                 T(spend.more, style = Hc.type.tiny, color = c.ink3, lines = 8)
+                T("See it over time", style = Hc.type.small.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
             }
         }
 

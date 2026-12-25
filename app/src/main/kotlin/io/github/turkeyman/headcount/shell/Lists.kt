@@ -130,13 +130,18 @@ fun AttentionList(now: Snapshot, workspace: Workspace) {
             ListRow(item.address, item.title, workspace, detail = item.detail, lead = { KindSquare(item.kind) })
         }
         // Where work is stopped is not the reader's to answer, so it stands after what is, with how much of it there is.
+        item { SectionTitle("Across the company") }
         now.stopped?.let { stopped ->
-            item { SectionTitle("Across the company") }
             item {
                 ListRow(Address.stopped, "Stopped work", workspace, detail = if (stopped == 0) "Nothing is stopped" else "Blocked tickets and agents who stopped without a word",
                     lead = { Box(Modifier.size(30.dp).background(Hc.colors.line.copy(alpha = 0.5f), Shape), contentAlignment = Alignment.Center) { Icon("rest", Hc.colors.ink2, size = 18.dp) } },
                     trailing = { Count(stopped, quiet = true) })
             }
+        }
+        // What the work has cost, and how the limits of the accounts were used: neither waits on anyone.
+        for ((address, title, says) in listOf(Triple(Address.cost(), "Cost", "What the work has cost, in money and in tokens"), Triple(Address.limits, "Limits over time", "How full each limit was when it reset"))) item {
+            ListRow(address, title, workspace, detail = says,
+                lead = { Box(Modifier.size(30.dp).background(Hc.colors.line.copy(alpha = 0.5f), Shape), contentAlignment = Alignment.Center) { Icon(kindIcon(address.kind), Hc.colors.ink2, size = 18.dp) } })
         }
     }
 }

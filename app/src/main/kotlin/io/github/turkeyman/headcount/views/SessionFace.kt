@@ -246,7 +246,7 @@ private fun RowScope.Facts(session: SessionRecord, open: (Address) -> Unit) {
     val c = Hc.colors
     Pill(session.status, when (session.status) { "working" -> Tone.Working; "waiting", "queued" -> Tone.Waiting; "failed" -> Tone.Failed; else -> Tone.None })
     T(plural(session.turns, "turn", "turns"), style = Hc.type.small, color = c.ink2)
-    session.cost?.let { T(it, style = Hc.type.small, color = c.ink2) }
+    session.cost?.let { T(it, Modifier.tap(label = "What it has cost") { open(Address.cost(session.id)) }, Hc.type.small.copy(fontWeight = FontWeight.SemiBold), c.accent) }
     session.ticket?.let { ticket -> RefChip(ticket) { open(Address.ticket(ticket)) } }
 }
 

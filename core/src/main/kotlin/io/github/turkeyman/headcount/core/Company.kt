@@ -3,6 +3,8 @@ package io.github.turkeyman.headcount.core
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.Turn
 import io.github.turkeyman.headcount.core.model.Stoppages
+import io.github.turkeyman.headcount.core.model.Cost
+import io.github.turkeyman.headcount.core.model.Fullness
 import io.github.turkeyman.headcount.core.model.AgentContext
 import io.github.turkeyman.headcount.core.model.Article
 import io.github.turkeyman.headcount.core.model.LogEntry
@@ -125,6 +127,15 @@ interface Company {
 
     /** Where work is stopped and why agents stopped, as it is now. */
     suspend fun stoppages(): Stoppages
+
+    /** What work has cost in the last [span] ("1h", "24h", "7d", "30d" or "all"): of "all" the company, "P:web", "@riley", "T-12" or "S-7". */
+    suspend fun cost(of: String, span: String): Cost
+
+    /** How full the limits of the account called [account] were each time they reset. */
+    suspend fun fullness(account: String): Fullness
+
+    /** The same of accounts that were deleted, which are known by their names alone. */
+    suspend fun goneAccounts(): List<Fullness>
 
     /** Moving work between people, for the forms in Turns.kt. */
     val teamWork: TeamWork

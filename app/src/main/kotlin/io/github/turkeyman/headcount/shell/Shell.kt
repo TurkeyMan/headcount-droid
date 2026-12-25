@@ -101,7 +101,7 @@ import io.github.turkeyman.headcount.views.ViewScreen
 /** The icon that stands for a kind of thing in a tab or a row. */
 fun kindIcon(kind: Address.Kind?): String = when (kind) {
     Address.Kind.Chat -> "chats"; Address.Kind.Ticket -> "tickets"; Address.Kind.Pull -> "pull"
-    Address.Kind.Article -> "knowledge"; Address.Kind.Decision -> "decision"; Address.Kind.Stopped -> "rest"; null -> "more"
+    Address.Kind.Article -> "knowledge"; Address.Kind.Decision -> "decision"; Address.Kind.Stopped -> "rest"; Address.Kind.Cost -> "cost"; Address.Kind.Limits -> "gauge"; null -> "more"
 }
 
 private enum class Over { None, Search, Limits, Views, Settings }
@@ -131,7 +131,7 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
         when (over) {
             Over.None -> {}
             Over.Search -> Search(now, company.me.handle, onDismiss = { over = Over.None }) { over = Over.None; workspace.show(it) }
-            Over.Limits -> Sheet("Usage limits", { over = Over.None }) { LimitsDetail(now) }
+            Over.Limits -> Sheet("Usage limits", { over = Over.None }) { LimitsDetail(now) { over = Over.None; workspace.show(Address.limits) } }
             Over.Views -> Sheet("Open", { over = Over.None }) { OpenViews(now, workspace) { over = Over.None } }
             Over.Settings -> Sheet("Settings", { over = Over.None }) { Settings(company, theme, onTheme, others, { over = Over.None; onSwitch(it) }, { over = Over.None; onSignInAgain() }, pages, { pageId = it.id }) { over = Over.None; onLeave() } }
         }
@@ -266,7 +266,7 @@ private fun LimitsStrip(now: Snapshot, onLimits: () -> Unit) {
 }
 
 @Composable
-private fun LimitsDetail(now: Snapshot) {
+private fun LimitsDetail(now: Snapshot, onPast: () -> Unit) {
     val c = Hc.colors
     Column(Modifier.verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         T("The bar is what is used. The mark is how far through the period it is: use ahead of the mark is burning faster than the period allows. A limit with no mark does not run with time, or its period has not begun.", style = Hc.type.small, color = c.ink2, lines = 4)
@@ -279,6 +279,7 @@ private fun LimitsDetail(now: Snapshot) {
                 }
             }
         }
+        Button("Limits over time", Modifier.fillMaxWidth(), onTap = onPast)
     }
 }
 

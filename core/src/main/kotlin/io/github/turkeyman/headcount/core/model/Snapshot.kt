@@ -72,6 +72,11 @@ data class Snapshot(
             Address.Kind.Article -> articles.firstOrNull { it.slug == id }?.let { return Described(Address.Kind.Article, it.title, it.title, it.tags.joinToString(", ")) }
             Address.Kind.Decision -> decisions.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Decision, it.question, it.id, "Decision") }
             Address.Kind.Stopped -> return Described(Address.Kind.Stopped, "Stopped work", "Stopped work", stopped?.let { if (it == 0) "Nothing is stopped" else "$it stopped" } ?: "")
+            Address.Kind.Cost -> {
+                val name = if (id == "all") null else if (id.startsWith("@")) person(id.drop(1))?.name ?: id else id.removePrefix("P:")
+                return Described(Address.Kind.Cost, name?.let { "Cost of $it" } ?: "Cost", name?.let { "Cost of $it" } ?: "Cost", "")
+            }
+            Address.Kind.Limits -> return Described(Address.Kind.Limits, "Limits over time", "Limits over time", "")
             null -> {}
         }
         return Described(null, address.key, address.key, "Not found")
