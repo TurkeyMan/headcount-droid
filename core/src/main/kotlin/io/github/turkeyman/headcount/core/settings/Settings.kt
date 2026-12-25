@@ -59,13 +59,16 @@ sealed interface Input {
     val help: String
 
     /** What the input holds when its form opens, as it is sent. */
-    val start: String get() = when (this) { is Text -> value; is Choice -> value; is Toggle -> value.toString() }
+    val start: String get() = when (this) { is Text -> value; is Choice -> value; is Many -> value; is Toggle -> value.toString() }
 
     /** Words. [secret] hides them as they are typed; [long] gives room for several lines; where [max] is given, no more letters than that are taken. */
     data class Text(override val key: String, override val label: String, override val help: String = "", val value: String = "", val secret: Boolean = false, val long: Boolean = false, val max: Int = 0) : Input
 
     /** One of several, each a value and the words shown for it. */
     data class Choice(override val key: String, override val label: String, val options: List<Pair<String, String>>, val value: String = "", override val help: String = "") : Input
+
+    /** Any number of several, each a value and the words shown for it. Sent as the chosen values with commas between them. */
+    data class Many(override val key: String, override val label: String, val options: List<Pair<String, String>>, override val help: String = "", val value: String = "") : Input
 
     /** On or off; sent as "true" or "false". */
     data class Toggle(override val key: String, override val label: String, override val help: String = "", val value: Boolean = false) : Input

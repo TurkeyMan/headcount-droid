@@ -35,6 +35,11 @@ import io.github.turkeyman.headcount.core.model.ProofRun
 import io.github.turkeyman.headcount.core.model.SignOff
 import io.github.turkeyman.headcount.core.model.Spend
 import io.github.turkeyman.headcount.core.TicketWork
+import io.github.turkeyman.headcount.core.ChatPage
+import io.github.turkeyman.headcount.core.ChatWork
+import io.github.turkeyman.headcount.core.model.ChatAbout
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import io.github.turkeyman.headcount.core.tagsOf
 import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.core.model.Talk
@@ -133,11 +138,15 @@ class LiveCompany private constructor(
         // Articles change seldom, so they are asked for on the first round and every twelfth after.
         if (kept.round++ % 12 == 0) kept.articles = client.query(id, "search", buildJsonObject { put("in", buildJsonArray { add(JsonPrimitive("kb")) }); put("limit", 200) }).obj()
             .list("articles").map { ArticleSummary(it.text("ref").removePrefix("kb:"), it.text("title"), it.strings("tags"), it.text("updated_at")) }
-        val chats = client.read(id, "conversation-page?mode=mine&limit=100").obj().list("rows").map {
+        // What is there the first time starts as read, and so does an older chat that comes into the list later. A chat
+        // made since has a higher number than any known before and starts unread; that of a decision does not, as the
+        // decision itself waits on the reader.
+        val newest = if (kept.seen.containsKey(STARTED)) kept.seen.keys.maxOf(::numberOf) else Int.MAX_VALUE
+        val chats = client.read(id, "conversation-page?mode=mine&status=open&limit=100").obj().list("rows").map {
             val posts = it.int("messages")
-            // A chat first met, one being read, or one that has lost posts is read up to where it stands.
-            val seen = kept.seen[it.text("id")]
-            if (seen == null || seen > posts || it.text("id") in kept.reading) kept.seen[it.text("id")] = posts
+            // One being read, or one that has lost posts, is read up to where it stands.
+            val seen = kept.seen[it.text("id")] ?: if (numberOf(it.text("id")) > newest && it.text("kind") != "decision") 0 else posts
+            kept.seen[it.text("id")] = if (seen > posts || it.text("id") in kept.reading) posts else seen
             if (it.text("id") in kept.reading) kept.readAt[it.text("id")] = now().toEpochMilli()
             Chat(it.text("id"), it.text("title"), it.strings("members").map { m -> m.removePrefix("@") },
                 listOf(count(posts, "message"), ago(it.text("updated_at"))).joinToString(" · "), unread = posts - (kept.seen[it.text("id")] ?: posts), peer = it.flag("cross_company"))
@@ -149,6 +158,7 @@ class LiveCompany private constructor(
         // What a person has in hand is the ticket their session is on, then the tickets given to them that are under way.
         // A session that was not started from a ticket is on none, so without the second its holder would seem idle.
         val people = people(state, accounts).map { p -> p.copy(unread = direct[p.handle] ?: 0, tickets = (p.tickets + tickets.filter { it.assignee == p.handle && it.status in UNDER_WAY }.map { it.id }).distinct()) }
+        kept.seen.putIfAbsent(STARTED, 0)
         val inbox = (client.read(id, "inbox") as? JsonArray).orEmpty().map { it.obj() }.filter { it.int("read") == 0 }
         kept.keep()
         return Snapshot(
@@ -158,6 +168,7 @@ class LiveCompany private constructor(
             decisions = decisions.map { Decision(it.text("id"), it.text("from").removePrefix("@"), it.textOrNull("ticket"), it.text("question"), it.strings("options"),
                 "for " + span(it.text("asked_at")), listOfNotNull(it.textOrNull("why_yours"), it.textOrNull("context")).joinToString("\n\n")) },
             chats = chats,
+            met = kept.met.values.filter { one -> chats.none { it.id == one.id } },
             tickets = tickets,
             articles = kept.articles,
             pulls = state.list("staff").flatMap { s -> s.list("pr_links").map { Pull(it.text("number"), it.textOrNull("label") ?: "#${it.text("number")}", s.textOrNull("ticket"), it.text("state"), s.text("handle")) } }.distinctBy { it.id },
@@ -284,7 +295,11 @@ class LiveCompany private constructor(
                 // Opening a chat is written down at once; what is read after that is written with the next round.
                 if (first) kept.keep()
                 val read = client.read(id, "conversation/$chat").obj()
-                Talk(posts(read), read.flag("cross_company"), read.textOrNull("delivery"))
+                val members = read.strings("members").map { it.removePrefix("@") }
+                // A chat that is not among the open ones the reader is in is known by its name once it has been read.
+                kept.met[chat] = Chat(chat, read.text("title"), members, "", peer = read.flag("cross_company"))
+                Talk(posts(read), read.flag("cross_company"), read.textOrNull("delivery"),
+                    ChatAbout(read.text("title"), read.text("agenda"), read.strings("tags"), members, read.text("status") == "concluded", read.text("summary")))
             })
         } finally { reading?.let { kept.reading -= it } }
     }
@@ -426,13 +441,45 @@ class LiveCompany private constructor(
         client.run(id, "session_switch", buildJsonObject { put("session", session); put("cancel", true) })
     }
 
+    /** One at a time for each person: a first message opens their chat, and a second sent before that is known would open another. */
+    private val firsts = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
     override suspend fun post(address: Address, text: String, pictures: List<Picture>) {
-        val conversation = conversation(address.whole)
         val images = buildJsonArray { for (one in pictures) add(buildJsonObject { put("name", one.name); put("data", one.data) }) }
-        if (conversation != null) client.run(id, "conv_post", buildJsonObject { put("conversation", conversation); put("message", text); if (pictures.isNotEmpty()) put("images", images) })
-        else client.run(id, "conv_open", buildJsonObject {
-            put("members", buildJsonArray { add(JsonPrimitive(address.handle ?: throw ServeRefused("No such conversation.", 404))) }); put("message", text); if (pictures.isNotEmpty()) put("images", images)
-        })
+        suspend fun send() {
+            val conversation = conversation(address.whole)
+            if (conversation != null) client.run(id, "conv_post", buildJsonObject { put("conversation", conversation); put("message", text); if (pictures.isNotEmpty()) put("images", images) })
+            else client.run(id, "conv_open", buildJsonObject {
+                put("members", buildJsonArray { add(JsonPrimitive(address.handle ?: throw ServeRefused("No such conversation.", 404))) }); put("message", text); if (pictures.isNotEmpty()) put("images", images)
+            })
+        }
+        address.whole.handle?.let { firsts.getOrPut(it) { Mutex() }.withLock { send() } } ?: send()
+    }
+
+    override val chatWork = object : ChatWork {
+        private fun names(values: List<String>) = buildJsonArray { for (one in values) add(JsonPrimitive(one)) }
+
+        override suspend fun open(members: List<String>, title: String, message: String, agenda: String, tags: List<String>): String? {
+            val said = client.run(id, "conv_open", buildJsonObject {
+                put("members", names(members))
+                if (title.isNotEmpty()) put("title", title); if (message.isNotEmpty()) put("message", message); if (agenda.isNotEmpty()) put("agenda", agenda); if (tags.isNotEmpty()) put("tags", names(tags))
+            })
+            return (said as? JsonPrimitive)?.content?.let { Regex("C-\\d+").find(it)?.value }
+        }
+
+        override suspend fun add(chat: String, people: List<String>) { client.run(id, "conv_invite", buildJsonObject { put("conversation", chat); put("members", names(people)) }) }
+
+        override suspend fun edit(chat: String, title: String?, agenda: String?, tags: List<String>?) {
+            client.run(id, "conv_edit", buildJsonObject { put("conversation", chat); title?.let { put("title", it) }; agenda?.let { put("agenda", it) }; tags?.let { put("tags", names(it)) } })
+        }
+
+        override suspend fun conclude(chat: String, summary: String) { client.run(id, "conv_conclude", buildJsonObject { put("conversation", chat); put("summary", summary) }) }
+    }
+
+    override suspend fun concluded(after: String?): ChatPage {
+        val page = client.read(id, "conversation-page?mode=mine&status=concluded&limit=40" + (after?.let { "&cursor=" + escaped(it) } ?: "")).obj()
+        return ChatPage(page.list("rows").map { Chat(it.text("id"), it.text("title"), it.strings("members").map { m -> m.removePrefix("@") }, it.text("summary"), peer = it.flag("cross_company")) },
+            page.textOrNull("nextCursor")?.takeIf { page.flag("hasMore") })
     }
 
     override fun settings(): List<SettingsPage> = liveSettings(client, id, name, kept.admin, now, zone)
@@ -603,6 +650,8 @@ class LiveCompany private constructor(
         val seen = java.util.concurrent.ConcurrentHashMap<String, Int>()
         /** When each chat was last being read, in the clock's milliseconds: a notice of a post from before then has been seen. */
         val readAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        /** The chats read here, by their ids, as they were when last read. Kept while the app is open. */
+        val met = java.util.concurrent.ConcurrentHashMap<String, Chat>()
         /** The chats being read now; one read in two places is here twice. */
         val reading = java.util.concurrent.CopyOnWriteArrayList<String>()
         private var written = ""
@@ -661,6 +710,9 @@ class LiveCompany private constructor(
         }
 
         private fun count(n: Int, what: String) = "$n $what" + if (n == 1) "" else "s"
+        /** No chat has this number: once it is among what was read, counting has begun, and a chat with a higher number than any known is new. */
+        private const val STARTED = "C-0"
+        private fun numberOf(chat: String) = chat.removePrefix("C-").toIntOrNull() ?: 0
         private val RUN_LINK = Regex("^Command result R-\\d+$")
 
         /** A number of tokens, short: "1.2M", "45k". */

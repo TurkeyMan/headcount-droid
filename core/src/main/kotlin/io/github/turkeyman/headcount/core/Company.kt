@@ -96,6 +96,12 @@ interface Company {
     /** Says [text] in a conversation, with any [pictures]. A first message to a person opens their chat. */
     suspend fun post(address: Address, text: String, pictures: List<Picture> = emptyList())
 
+    /** What can be done with a chat besides talking in it, for the forms in Chats.kt. */
+    val chatWork: ChatWork
+
+    /** The reader's chats that were concluded, a page at a time: the first, or the one that begins at [after]. */
+    suspend fun concluded(after: String? = null): ChatPage
+
     /** The pages of settings this person may open, in the order they are listed. */
     fun settings(): List<SettingsPage>
 

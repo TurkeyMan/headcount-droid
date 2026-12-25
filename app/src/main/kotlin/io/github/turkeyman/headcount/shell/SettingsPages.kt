@@ -36,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -307,6 +308,34 @@ private fun FormInputs(inputs: List<Input>, values: MutableMap<String, String>) 
                     T(words, Modifier.weight(1f), color = if (on) c.selectedInk else c.ink, lines = 2)
                     if (on) Icon("check", c.selectedInk, size = 18.dp)
                 }
+            }
+            if (input.help.isNotEmpty()) T(input.help, style = Hc.type.tiny, color = c.ink3, lines = 6)
+        }
+        is Input.Many -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val picked = values[input.key].orEmpty().split(',').filter { it.isNotEmpty() }
+            // As with one of several: a long list shows only who is chosen until it is tapped, and is put away again
+            // when done, from either end of it.
+            val long = input.options.size > MOST_CHOICES
+            var isOpen by remember(input) { mutableStateOf(false) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T(input.label.uppercase(), Modifier.weight(1f), style = Hc.type.heading, color = c.ink3)
+                if (long && isOpen) T("Done", Modifier.tap(label = "Done choosing ${input.label}") { isOpen = false }.padding(horizontal = 12.dp, vertical = 10.dp), style = Hc.type.small.copy(fontWeight = FontWeight.Bold), color = c.accent)
+            }
+            if (long && !isOpen) Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).background(c.raised, Shape).border(Dim.line, c.lineStrong, Shape).tap(label = "Choose") { isOpen = true }.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                T(if (picked.isEmpty()) "Nobody yet" else input.options.filter { it.first in picked }.joinToString(", ") { it.second.substringBefore(" (") }, Modifier.weight(1f), color = if (picked.isEmpty()) c.ink3 else c.ink, lines = 3)
+                Icon("down", c.ink3, size = 18.dp)
+            }
+            else {
+                if (input.options.isEmpty()) T("There is nobody else to choose.", color = c.ink3, lines = 2)
+                for ((value, words) in input.options) {
+                    val on = value in picked
+                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).tap { values[input.key] = (if (on) picked - value else picked + value).joinToString(",") }.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(22.dp).border(Dim.line, c.lineStrong, Shape).background(if (on) c.selected else c.raised, Shape), contentAlignment = Alignment.Center) { if (on) Icon("check", c.selectedInk, size = 16.dp) }
+                        T(words, Modifier.weight(1f).padding(start = 12.dp), lines = 2)
+                    }
+                }
+                if (long) Button("Done choosing", Modifier.fillMaxWidth()) { isOpen = false }
             }
             if (input.help.isNotEmpty()) T(input.help, style = Hc.type.tiny, color = c.ink3, lines = 6)
         }

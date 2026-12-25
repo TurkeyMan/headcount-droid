@@ -168,7 +168,10 @@ data class Picture(val name: String, val data: String) {
     }
 }
 
-data class Talk(val messages: List<Message> = emptyList(), val peer: Boolean = false, val delivery: String? = null)
+data class Talk(val messages: List<Message> = emptyList(), val peer: Boolean = false, val delivery: String? = null, val about: ChatAbout? = null)
+
+/** What a chat is besides its posts: its name, what it is meant to settle, who is in it, and once it was concluded, what came of it. */
+data class ChatAbout(val title: String, val agenda: String, val tags: List<String>, val members: List<String>, val concluded: Boolean, val summary: String)
 
 data class TicketSummary(val id: String, val title: String, val status: String, val assignee: String?, val project: String, val now: String)
 

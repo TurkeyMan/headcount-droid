@@ -68,6 +68,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.addPeopleForm
+import io.github.turkeyman.headcount.core.concludeForm
+import io.github.turkeyman.headcount.core.nameChatForm
 import io.github.turkeyman.headcount.core.codeForm
 import io.github.turkeyman.headcount.core.finishForm
 import io.github.turkeyman.headcount.core.itemForm
@@ -254,6 +257,7 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
     val retiredNote = person?.takeIf { it.state == AgentState.Retired }?.let { "${it.name} has retired. Bring it back to write to it." }
     var choosing by rememberSaveable(address.key) { mutableStateOf(false) }
     var standing by rememberSaveable(address.key) { mutableStateOf(false) }
+    var changing by rememberSaveable(address.key) { mutableStateOf(false) }
     // Every image attached in this conversation, in order, for the viewer to turn through.
     var viewing by rememberSaveable(address.key) { mutableStateOf<String?>(null) }
     val images = remember(latest) { latest.filter { !it.afar }.flatMap { parseMarkdown(it.text).filterIsInstance<Block.Image>() }.map { Viewed(it.id, it.name) }.distinctBy { it.id } }
@@ -278,6 +282,28 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
             ActivityStrip(remember(address) { company.activity(person.handle) }, open)
             Segments(listOf(Choice("chat", "Chat"), Choice("live", "Session"), Choice("context", "Context")), face) { workspace.faces[address.key] = it }
             Line()
+        }
+        // A chat of its own says who is in it and what it is for, and from there it is changed. One with another
+        // company is theirs as much as ours, so it is only read and written in.
+        val about = talk.about
+        if (person == null && about != null) {
+            Row(Modifier.fillMaxWidth().background(c.panel).padding(start = Dim.pad, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val others = about.members.filter { it != company.me.handle }
+                    T(if (others.isEmpty()) "Only you" else (if (company.me.handle in about.members) "You and " else "") + others.joinToString(" ") { "@$it" }, style = Hc.type.small, color = c.ink2, lines = 3)
+                    if (about.agenda.isNotEmpty()) T(about.agenda, style = Hc.type.small, lines = 4)
+                    if (about.tags.isNotEmpty()) T(about.tags.joinToString(" ") { "#$it" }, style = Hc.type.tiny, color = c.ink3, lines = 2)
+                }
+                if (!talk.peer) IconButton("more", "Change this chat") { changing = true } else Spacer(Modifier.width(Dim.pad))
+            }
+            Line()
+            if (about.concluded) Box(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) {
+                Callout(Tone.None) {
+                    T("Concluded", style = Hc.type.small.copy(fontWeight = FontWeight.Bold))
+                    if (about.summary.isNotEmpty()) Markdown(about.summary, open)
+                    T("It opens again when someone writes in it.", style = Hc.type.tiny, color = c.ink3, lines = 2)
+                }
+            }
         }
         when (face) {
             "live" -> {
@@ -352,6 +378,17 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
     viewing?.let { id -> if (images.isNotEmpty()) ImageViewer(images, id, company::image) { viewing = null } }
     if (standing && person != null) Sheet(person.name, { standing = false }) { Standing(company, person) { gone -> standing = false; if (gone) workspace.close(address) } }
     if (choosing && person != null) Sheet("Model for ${person.name}", { choosing = false }) { ModelPicker(company, person) { choosing = false } }
+    talk.about?.takeIf { changing && person == null }?.let { about ->
+        Sheet("This chat", { changing = false }) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val chat = address.whole.id
+                fun fill(make: () -> io.github.turkeyman.headcount.core.settings.Field.Form) { changing = false; workspace.fill(scope, "This chat cannot be changed now") { make() } }
+                Button("Add people…", Modifier.fillMaxWidth()) { fill { addPeopleForm(company, chat, about) } }
+                Button("Name and tags…", Modifier.fillMaxWidth()) { fill { nameChatForm(company, chat, about) } }
+                Button(if (about.concluded) "Change what came of it…" else "Conclude…", Modifier.fillMaxWidth()) { fill { concludeForm(company, chat, about) } }
+            }
+        }
+    }
     }
 }
 

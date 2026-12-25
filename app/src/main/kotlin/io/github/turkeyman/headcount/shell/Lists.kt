@@ -31,6 +31,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import io.github.turkeyman.headcount.core.ConcludedChats
+import io.github.turkeyman.headcount.core.Company
+import kotlinx.coroutines.launch
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.AgentState
 import io.github.turkeyman.headcount.core.model.AttentionKind
@@ -212,16 +219,42 @@ private fun PersonRow(now: Snapshot, row: TeamRow, workspace: Workspace, isFolde
 }
 
 @Composable
-fun ChatsList(now: Snapshot, me: String, workspace: Workspace) {
+fun ChatsList(company: Company, now: Snapshot, workspace: Workspace) {
     val c = Hc.colors
+    val me = company.me.handle
+    val scope = rememberCoroutineScope()
+    // The chats that were concluded are read while their fold is open, some at a time, and read anew whenever the
+    // open chats change: one that was concluded comes in, and one that was written in goes out.
+    var isOpen by rememberSaveable { mutableStateOf(false) }
+    val concluded = remember(company) { ConcludedChats(company) }
+    val ended by concluded.state.collectAsState()
+    val open = now.chats.map { it.id }.toSet()
+    LaunchedEffect(concluded, isOpen, open) { if (isOpen) concluded.follow(open) }
+    val chatIcon: @Composable () -> Unit = { Box(Modifier.size(30.dp).background(c.line.copy(alpha = 0.5f), Shape), contentAlignment = Alignment.Center) { Icon("chats", c.ink2, size = 18.dp) } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = LIST_END) {
         // A chat of two stands with the person under People, so it is not listed twice.
         val groups = now.chats.filter { now.withWhom(it) == null }
-        item { SectionTitle("Groups", groups.size) }
+        if (groups.isNotEmpty()) item { SectionTitle("Groups", groups.size) }
         items(groups, key = { it.id }) { chat ->
-            ListRow(Address.chat(chat.id), chat.title, workspace, detail = if (chat.peer) "Another company · " + chat.last else chat.last,
-                lead = { Box(Modifier.size(30.dp).background(c.line.copy(alpha = 0.5f), Shape), contentAlignment = Alignment.Center) { Icon("chats", c.ink2, size = 18.dp) } },
-                trailing = { Count(chat.unread) })
+            ListRow(Address.chat(chat.id), chat.title, workspace, detail = if (chat.peer) "Another company · " + chat.last else chat.last, lead = chatIcon, trailing = { Count(chat.unread) })
+        }
+        item {
+            Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap(label = if (isOpen) "Hide the concluded chats" else "Show the concluded chats") { isOpen = !isOpen }.padding(end = Dim.pad),
+                verticalAlignment = Alignment.CenterVertically) {
+                SectionTitle("Concluded", modifier = Modifier.weight(1f))
+                Icon(if (isOpen) "down" else "forward", c.ink3, size = 18.dp)
+            }
+        }
+        if (isOpen) {
+            val rows = ended.rows.filter { it.id !in open }
+            val failed = ended.failed
+            items(rows, key = { "ended " + it.id }) { chat ->
+                ListRow(Address.chat(chat.id), chat.title, workspace, detail = chat.last.ifEmpty { chat.members.joinToString(" ") { "@$it" } }, lead = chatIcon)
+            }
+            if (ended.read && rows.isEmpty() && failed == null) item { Empty("No chat of yours has been concluded.") }
+            failed?.let { why -> item { T(why, Modifier.padding(Dim.pad, 8.dp), color = c.failed, lines = 4) } }
+            if (ended.reading) item { T("Reading…", Modifier.padding(Dim.pad, 8.dp), color = c.ink3) }
+            else if (failed != null || ended.next != null) item { Box(Modifier.padding(Dim.pad, 8.dp)) { io.github.turkeyman.headcount.ui.Button(if (failed != null) "Try again" else "Show more", Modifier.fillMaxWidth()) { scope.launch { if (failed != null) concluded.again() else concluded.more() } } } }
         }
         item { SectionTitle("People") }
         items(now.people.filter { it.handle != me }, key = { it.handle }) { p ->
@@ -268,10 +301,13 @@ fun KnowledgeList(now: Snapshot, workspace: Workspace) {
 }
 
 @Composable
-fun ModeList(mode: Mode, now: Snapshot, me: String, workspace: Workspace) = when (mode) {
+fun ModeList(mode: Mode, company: Company, now: Snapshot, workspace: Workspace) {
+    val me = company.me.handle
+    when (mode) {
     Mode.Attention -> AttentionList(now, workspace)
     Mode.Team -> TeamList(now, me, workspace)
-    Mode.Chats -> ChatsList(now, me, workspace)
+    Mode.Chats -> ChatsList(company, now, workspace)
     Mode.Tickets -> TicketsList(now, me, workspace)
     Mode.Knowledge -> KnowledgeList(now, workspace)
+    }
 }

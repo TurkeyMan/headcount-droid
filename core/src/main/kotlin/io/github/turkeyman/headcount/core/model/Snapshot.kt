@@ -18,6 +18,8 @@ data class Snapshot(
     val retired: List<Person> = emptyList(),
     /** The reader's own handle. */
     val me: String = "",
+    /** Chats that were read here and are not among [chats], such as one that was concluded: enough to call each by its name. */
+    val met: List<Chat> = emptyList(),
 ) {
     fun person(handle: String): Person? = people.firstOrNull { it.handle == handle } ?: retired.firstOrNull { it.handle == handle }
 
@@ -54,7 +56,7 @@ data class Snapshot(
         when (address.kind) {
             Address.Kind.Chat -> {
                 address.handle?.let { handle -> person(handle)?.let { return Described(Address.Kind.Chat, it.name, it.name, it.role, it.unread, it) } }
-                chats.firstOrNull { it.id == id }?.let {
+                (chats.firstOrNull { it.id == id } ?: met.firstOrNull { it.id == id })?.let {
                     // A chat of two is the person's own view however it was reached, by their name or by the chat's number.
                     withWhom(it)?.let { other -> return Described(Address.Kind.Chat, other.name, other.name, other.role, it.unread, other) }
                     return Described(Address.Kind.Chat, it.title, it.title, if (it.peer) "With @${it.members.firstOrNull { m -> ':' in m } ?: "someone"}, of another company" else "${it.members.size} people", it.unread) }
