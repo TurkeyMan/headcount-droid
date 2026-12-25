@@ -88,6 +88,7 @@ import kotlinx.coroutines.flow.update
 import io.github.turkeyman.headcount.core.serve.ServerSettings
 import io.github.turkeyman.headcount.core.serve.ServeRefused
 import io.github.turkeyman.headcount.core.serve.ServeUnavailable
+import io.github.turkeyman.headcount.core.serve.mayRaiseLimit
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -347,6 +348,7 @@ class SampleCompany : Company {
         }
     }
     private val running = ServerSettings({ path, body -> askServer(path, body) })
+    override suspend fun mayRaise(): Boolean = mayRaiseLimit { path, body -> askServer(path, body) }
 
     override fun settings(): List<SettingsPage> = listOf(
         SettingsPage("browsers", "Personal", "Signed-in browsers and apps", "Everywhere you are signed in. Signing one out ends it there at once.") {

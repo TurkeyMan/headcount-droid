@@ -1,5 +1,6 @@
 package io.github.turkeyman.headcount.core.serve
 
+import io.github.turkeyman.headcount.core.Reread
 import io.github.turkeyman.headcount.core.settings.Field
 import io.github.turkeyman.headcount.core.settings.Input
 import io.github.turkeyman.headcount.core.settings.Section
@@ -12,6 +13,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -234,12 +236,14 @@ class ServerSettingsTest {
         assertEquals(listOf(Field.Info("The settings file has an error", "line 3 is not a setting. Nothing can be changed here until that is put right in the file.")), page.first().fields)
         assertTrue(page.all { section -> section.fields.all { it is Field.Info } })
         assertEquals(listOf("Agents working at once", "Start with all agents paused", "Usual Claude model", "Network for Codex agents"), page.first { it.title == "Agents" }.fields.map { (it as Field.Info).label })
+        assertFalse(runBlocking { mayRaiseLimit(::ask) })
     }
 
     @Test fun `a server that takes no changes while it runs shows what it was started with`() {
         old = true
         assertEquals(listOf("Started with"), load().map { it.title })
         assertEquals("""{"rows":[]}""", startedWith.single().toString())
+        assertFalse(runBlocking { mayRaiseLimit(::ask) })
         // One that does not know the question is asked the way it does know.
         val none = ServerSettings({ _, _ -> throw ServeRefused("Not found", 404) }) { told -> startedWith += told; emptyList() }
         runBlocking { none.page.load() }
@@ -247,5 +251,31 @@ class ServerSettingsTest {
         // An answer that is neither is no answer.
         val odd = ServerSettings({ _, _ -> JsonPrimitive("<p>Welcome</p>") })
         try { runBlocking { odd.page.load() }; fail("read") } catch (e: ServeUnavailable) { assertEquals("The server's answer could not be read.", e.message) }
+    }
+
+    @Test fun `the limit of agents can be raised where the server lets that setting be changed`() {
+        assertTrue(runBlocking { mayRaiseLimit(::ask) })
+        up = false
+        assertFalse(runBlocking { mayRaiseLimit(::ask) })
+        assertFalse(runBlocking { mayRaiseLimit { _, _ -> buildJsonObject { put("settings", buildJsonArray { add(buildJsonObject { put("key", "max_agents"); put("editable", false) }) }) } } })
+    }
+
+    @Test fun `whether the limit can be raised is asked again while it is shown, and follows the server`() = runBlocking {
+        // As the strip that offers it does: read now and again, keeping the last answer.
+        val shown = Reread { mayRaiseLimit(::ask) }
+        up = false
+        shown.once()
+        assertEquals(false, shown.state.value.value)
+        // The server answers again, and the way to the limit appears without the strip going away.
+        up = true
+        shown.once()
+        assertEquals(true, shown.state.value.value)
+        // The settings file gets an error, and the way is no longer offered; it is put right, and it is offered again.
+        fault = "line 3 is not a setting"
+        shown.once()
+        assertEquals(false, shown.state.value.value)
+        fault = null
+        shown.once()
+        assertEquals(true, shown.state.value.value)
     }
 }

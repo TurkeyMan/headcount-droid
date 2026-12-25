@@ -70,6 +70,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.Reread
+import io.github.turkeyman.headcount.core.serve.RAISE_AGAIN_MS
 import io.github.turkeyman.headcount.core.ticketForm
 import io.github.turkeyman.headcount.core.newChatForm
 import io.github.turkeyman.headcount.core.workerForm
@@ -125,7 +127,7 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
     }
 
     Box(Modifier.fillMaxSize().background(Hc.colors.panel)) {
-        if (showing == null) Navigator(company, now, workspace, failed, onSearch = { over = Over.Search }, onLimits = { over = Over.Limits }, onSettings = { over = Over.Settings })
+        if (showing == null) Navigator(company, now, workspace, failed, onSearch = { over = Over.Search }, onLimits = { over = Over.Limits }, onSettings = { over = Over.Settings }, onFull = { pageId = "running" })
         else ViewScreen(company, now, showing, workspace, onViews = { over = Over.Views })
 
         when (over) {
@@ -144,7 +146,7 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
 }
 
 @Composable
-private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, failed: String?, onSearch: () -> Unit, onLimits: () -> Unit, onSettings: () -> Unit) {
+private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, failed: String?, onSearch: () -> Unit, onLimits: () -> Unit, onSettings: () -> Unit, onFull: () -> Unit) {
     val c = Hc.colors
     val mode = workspace.mode
     Column(Modifier.fillMaxSize()) {
@@ -191,10 +193,18 @@ private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, fai
         // How much of each account is used matters when deciding who to put to work, so it stands under the team.
         // That no more agents can start is said where the team is listed: those waiting start as others finish.
         if (mode == Mode.Team) now.full?.let { full ->
+            // Whoever may change the limit is offered the way to it. That is asked of the server when the strip appears and
+            // again every so often while it shows, as the answer changes and a read can fail.
+            val limit = remember(company) { Reread { company.mayRaise() } }
+            LaunchedEffect(limit) { limit.keep(RAISE_AGAIN_MS) }
+            val raise = limit.state.collectAsStateWithLifecycle().value.value == true
             Line()
-            Row(Modifier.fillMaxWidth().background(c.waitingSoft).padding(horizontal = Dim.pad, vertical = 8.dp).semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                T("No free place", style = Hc.type.small.copy(fontWeight = FontWeight.Bold))
-                T("· $full", Modifier.weight(1f), Hc.type.small, lines = 2)
+            Row(Modifier.fillMaxWidth().background(c.waitingSoft).padding(horizontal = Dim.pad), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).padding(vertical = 8.dp).semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    T("No free place", style = Hc.type.small.copy(fontWeight = FontWeight.Bold))
+                    T("· $full", Modifier.weight(1f), Hc.type.small, lines = 2)
+                }
+                if (raise) T("Change the limit", Modifier.tap(onTap = onFull).padding(vertical = 14.dp), Hc.type.small, c.accent)
             }
         }
         if (mode == Mode.Team && now.accounts.isNotEmpty()) LimitsStrip(now, onLimits)
