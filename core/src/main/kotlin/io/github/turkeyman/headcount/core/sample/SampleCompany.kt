@@ -60,6 +60,7 @@ import io.github.turkeyman.headcount.core.model.CostTable
 import io.github.turkeyman.headcount.core.model.Fullness
 import io.github.turkeyman.headcount.core.model.LimitPast
 import io.github.turkeyman.headcount.core.model.Measured
+import io.github.turkeyman.headcount.core.model.Notice
 import io.github.turkeyman.headcount.core.TeamWork
 import io.github.turkeyman.headcount.core.model.SessionRef
 import io.github.turkeyman.headcount.core.model.noticeOf
@@ -90,7 +91,7 @@ class SampleCompany : Company {
     override val isSample = true
     override val me = Person("manu", "Manu", "Director", PersonKind.Human, AgentState.Human, null)
 
-    private val state = MutableStateFlow(Snapshot(people(), ATTENTION, DECISIONS, CHATS, tickets(), ARTICLES, pulls(), ACCOUNTS, MODELS, me = "manu", stopped = 4, pools = listOf(Pool("coder", "Coder"), Pool("reviewer", "Reviewer")),
+    private val state = MutableStateFlow(Snapshot(people(), ATTENTION, DECISIONS, CHATS, tickets(), ARTICLES, pulls(), ACCOUNTS, MODELS, me = "manu", stopped = 4, unreadNotices = 3, pools = listOf(Pool("coder", "Coder"), Pool("reviewer", "Reviewer")),
         retired = listOf(Person("wren", "Wren", "Coder", PersonKind.Agent, AgentState.Retired, null, doing = "Finished 3 d ago"), Person("ezra", "Ezra", "Reviewer", PersonKind.Agent, AgentState.Retired, null, doing = "Retired by a person last week"))))
     override val snapshot: StateFlow<Snapshot> = state.asStateFlow()
     override val trouble: StateFlow<String?> = MutableStateFlow(null)
@@ -329,6 +330,17 @@ class SampleCompany : Company {
                 StopWeek(label, listOf("Waiting on someone", "Blocked", "Nothing left to do", "Needs a person", "Something else").zip(counts).filter { it.second > 0 }.toMap()) },
             asked = ReasonCount("", 6, 88), unanswered = ReasonCount("", 1, 7))
     }
+
+    private val sent = MutableStateFlow(listOf(
+        Notice("5", "T-431 passed review round 1.", "1 h ago", "09:02", false),
+        Notice("4", "@riley in C-3:41 \"Release planning\": The replay depth is the last open point.", "2 h ago", "08:10", false, chat = "C-3"),
+        Notice("3", "The staging Serve restarts at noon. Save what you have open.", "3 h ago", "07:15", false, urgent = true, announced = true),
+        Notice("2", "T-412 was assigned to @morgan.", "1 d ago", "Yesterday 16:40", true),
+        Notice("1", "@design:alex in C-9:2 \"Icons\": The new set is in T-88 on our side.", "2 d ago", "Mon 11:05", true, afar = true, chat = "C-9")))
+
+    override suspend fun notices(): List<Notice> = sent.value
+
+    override suspend fun readNotices() { sent.update { all -> all.map { it.copy(read = true) } }; state.update { it.copy(unreadNotices = 0) } }
 
     // What a made-up company cost: the same shape whatever is asked, a little less the narrower the question.
     override suspend fun cost(of: String, span: String): Cost {

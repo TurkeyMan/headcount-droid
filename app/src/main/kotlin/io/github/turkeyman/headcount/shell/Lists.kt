@@ -130,6 +130,15 @@ fun AttentionList(now: Snapshot, workspace: Workspace) {
             ListRow(item.address, item.title, workspace, detail = item.detail, lead = { KindSquare(item.kind) })
         }
         // Where work is stopped is not the reader's to answer, so it stands after what is, with how much of it there is.
+        // What was sent to the reader is listed whole in a view of its own, read or not.
+        now.unreadNotices?.let { unread ->
+            item { SectionTitle("Sent to you") }
+            item {
+                ListRow(Address.notices, "Notices", workspace, detail = if (unread == 0) "All read" else "Messages you were named in, changes to what is yours, and announcements",
+                    lead = { Box(Modifier.size(30.dp).background(Hc.colors.line.copy(alpha = 0.5f), Shape), contentAlignment = Alignment.Center) { Icon("attention", Hc.colors.ink2, size = 18.dp) } },
+                    trailing = { Count(unread, quiet = true) })
+            }
+        }
         item { SectionTitle("Across the company") }
         now.stopped?.let { stopped ->
             item {
