@@ -71,6 +71,18 @@ internal fun settingsNamed(message: String): String = KEY.replace(message) { fou
     if (key in KNOWN) "\"${labelOf(key)}\"" else found.value
 }
 
+/** How often it is asked again whether the limit can be changed, while that is shown. */
+const val RAISE_AGAIN_MS = 60_000L
+
+/**
+ * Whether the limit of agents working at once can be changed from here, as the server asked through [ask] says now.
+ * It can stop being so, as when the settings file gets an error, and become so again; false where the server did not say.
+ */
+suspend fun mayRaiseLimit(ask: suspend (String, JsonObject) -> JsonElement): Boolean = try {
+    val said = ask(PATH, JsonObject(emptyMap())) as? JsonObject
+    said != null && said.told("fault") == null && (said["settings"] as? JsonArray).orEmpty().any { it is JsonObject && it.told("key") == "max_agents" && it.yes("editable") }
+} catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+
 /**
  * The page "How it runs". [ask] asks the server with a POST of a body at a path, and gives its answer or throws as
  * [ServeClient.ask] does. A server that cannot change its settings while it runs answers with the options it was

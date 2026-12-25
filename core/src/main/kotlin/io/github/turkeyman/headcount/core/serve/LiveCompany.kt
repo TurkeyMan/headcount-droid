@@ -509,6 +509,7 @@ class LiveCompany private constructor(
     }
 
     override fun settings(): List<SettingsPage> = liveSettings(client, id, name, kept.admin, now, zone)
+    override suspend fun mayRaise(): Boolean = kept.admin && mayRaiseLimit { path, body -> client.ask(path, body) }
 
     override suspend fun stoppages(): Stoppages {
         val given = client.read(id, "stoppages").obj()

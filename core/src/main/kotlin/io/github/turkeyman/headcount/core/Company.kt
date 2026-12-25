@@ -110,6 +110,9 @@ interface Company {
     /** The pages of settings this person may open, in the order they are listed. */
     fun settings(): List<SettingsPage>
 
+    /** Whether the reader can change how many agents may work at once, on the settings page "running". False where that is not known. */
+    suspend fun mayRaise(): Boolean = false
+
     /** The turn [handle] is in, or null, as often as that changes. */
     fun turn(handle: String): Flow<Turn?>
 
