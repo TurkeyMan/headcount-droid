@@ -1,5 +1,10 @@
 package io.github.turkeyman.headcount.core.serve
 
+import io.github.turkeyman.headcount.core.ConcludedChats
+import io.github.turkeyman.headcount.core.addPeopleForm
+import io.github.turkeyman.headcount.core.concludeForm
+import io.github.turkeyman.headcount.core.nameChatForm
+import io.github.turkeyman.headcount.core.newChatForm
 import io.github.turkeyman.headcount.core.codeForm
 import io.github.turkeyman.headcount.core.finishForm
 import io.github.turkeyman.headcount.core.itemForm
@@ -40,6 +45,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -52,6 +58,11 @@ class LiveCompanyTest {
     private val server = MockWebServer()
     private val scope = CoroutineScope(Dispatchers.Default)
     private val posted = mutableListOf<Pair<String, String>>()
+    // A chat that is made while the app is in use: it is not there at first.
+    @Volatile private var later = ""
+    // A chat that was concluded while the app is in use: it is not among them at first.
+    @Volatile private var ended = ""
+    @Volatile private var endedFails = false
 
     private val state = """{"me":"manu",
       "decisions":[{"id":"D-7","kind":"decision","from":"@riley","ticket":"T-3","question":"Which way?","options":["Left","Right"],"status":"open","asked_at":"2026-01-01T10:00:00Z","card":"card-1","why_yours":"You own it","context":null}],
@@ -73,7 +84,9 @@ class LiveCompanyTest {
                     path == "/api/auth/login" -> ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}""")
                     path == "/api/auth/me" -> ok("""{"id":7}""")
                     path == "/api/company/acme/state" -> ok(state)
-                    path.startsWith("/api/company/acme/conversation-page") -> ok("""{"rows":[{"id":"C-5","title":"Planning","messages":3,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@morgan"]},{"id":"C-6","title":"@manu ↔ @design:alex","messages":2,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@design:alex"],"cross_company":true}]}""")
+                    path == "/api/company/acme/conversation-page?mode=mine&status=concluded&limit=40" -> if (endedFails) MockResponse().setResponseCode(500).setBody("""{"error":"Busy"}""") else ok("""{"rows":[$ended{"id":"C-2","title":"Naming","summary":"It is called Headcount.","members":["@manu","@ada","@morgan"]}],"hasMore":true,"nextCursor":"c 2"}""")
+                    path == "/api/company/acme/conversation-page?mode=mine&status=concluded&limit=40&cursor=c%202" -> ok("""{"rows":[{"id":"C-1","title":"Old","summary":"","members":["@manu"]}],"hasMore":false,"nextCursor":null}""")
+                    path == "/api/company/acme/conversation-page?mode=mine&status=open&limit=100" -> ok("""{"rows":[$later{"id":"C-5","title":"Planning","messages":3,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@morgan"]},{"id":"C-6","title":"@manu ↔ @design:alex","messages":2,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@design:alex"],"cross_company":true}]}""")
                     path == "/api/company/acme/tickets" -> ok("""[{"ref":"T-3","title":"Build it","status":"in_progress","assignee":"@ada","now":"Half done","tags":["web"]}]""")
                     path == "/api/company/acme/inbox" -> ok("""[
                         {"id":3,"body":"@ada in C-5:91 \"Planning\": done","created_at":"2026-01-01T11:59:30Z","read":0,"type":"message.posted"},
@@ -87,7 +100,8 @@ class LiveCompanyTest {
                     path == "/api/company/acme/model-options" -> ok("""{"models":[{"id":"claude-opus-5","name":"Opus 5","provider":"claude","accounts":["main"],"effort_by_account":{"main":["low","high"]}},{"id":"gpt-sol","name":"gpt-sol","provider":"codex","accounts":["spare","other"],"uses":3},{"id":"gpt-sol-mini","name":"gpt-sol-mini","provider":"codex","accounts":["spare"]}]}""")
                     path == "/api/company/acme/conversation/C-6" -> ok("""{"id":"C-6","cross_company":true,"delivery":"queued","messages":[{"id":95,"author":"@design:alex","at":"2026-01-01T11:50:00Z","body":"Our T-3"}]}""")
                     path == "/api/company/acme/conversation/C-5?around_id=40&before=8&after=8" -> ok("""{"id":"C-5","messages":[{"id":40,"author":"@ada","at":"2026-01-01T08:00:00Z","body":"early"}]}""")
-                    path == "/api/company/acme/conversation/C-5" -> ok("""{"id":"C-5","messages":[{"id":90,"author":"@ada","at":"2026-01-01T11:50:00Z","body":"nearly"}]}""")
+                    path == "/api/company/acme/conversation/C-2" -> ok("""{"id":"C-2","title":"Naming","agenda":"What to call it","tags":["name"],"members":["@manu","@ada","@morgan"],"status":"concluded","summary":"It is called Headcount.","messages":[]}""")
+                    path == "/api/company/acme/conversation/C-5" -> ok("""{"id":"C-5","title":"Planning","members":["@manu","@morgan"],"status":"open","messages":[{"id":90,"author":"@ada","at":"2026-01-01T11:50:00Z","body":"nearly"}]}""")
                     path == "/api/company/acme/ticket/T-3" -> ok("""{"ref":"T-3","title":"Build it","status":"in_progress","assignee":"@ada","owner":"@morgan","priority":"high","now":"Half done","tags":["web"],"project":"P:web",
                         "brief":"## Problem\nIt is missing.\n\nBuild it.","result":null,"parent":{"ref":"T-1","title":"Epic","status":"in_progress"},"review":{"round":2,"reviewer":"@morgan","submitted_at":null,"criteria":[{"id":"clear-text","text":"Plain words"}],"result":{"verdict":"changes_requested","summary":"One thing","findings":[{"priority":"high","location":"a.kt:3","change":"Rename it"}]}},"items":[{"kind":"scope","text":"Sub","state":"open","outcome":null,"sub":{"ref":"T-4","title":"Part","status":"open"}},{"id":31,"kind":"scope","text":"The thing","state":"done","outcome":"Built"},{"id":32,"kind":"check","text":"Tests pass","state":"open","outcome":null}],"kind":"task","label":"build","due_at":"2026-02-01T00:00:00Z","can_edit_code_refs":true,"forge_issue":{"issue_url":"https://github.com/o/r/issues/5"},
                         "milestone":"M-2","created_at":"2026-01-01T06:00:00Z","updated_at":"2026-01-01T11:00:00Z","origin":{"ref":"T-2","title":"Before","status":"done"},"workdirs":["D:/work/r"],
@@ -123,7 +137,7 @@ class LiveCompanyTest {
                         if (tool == "ticket_update" && "\"cancelled\"" in posted.last().second) return MockResponse().setResponseCode(503).setHeader("Retry-After", "0").setBody("""{"error":"Busy"}""")
                         // Serve takes this one and its answer never arrives.
                         if (tool == "ticket_update" && "\"blocked\"" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
-                        ok(if (tool == "ticket_create") """{"ok":true,"result":"T-9 created and assigned to @ada."}""" else if (tool == "item_set" && "\"reason\"" !in posted.last().second) """{"ok":false,"error":"Say why: @ada works on this."}""" else if (tool == "subscriptions") """{"ok":true,"result":[{"id":4,"target_type":"ticket","target":"T-3","project":null,"unassigned_only":0}]}""" else if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
+                        ok(if (tool == "ticket_create") """{"ok":true,"result":"T-9 created and assigned to @ada."}""" else if (tool == "conv_open" && "\"title\"" in posted.last().second) """{"ok":true,"result":"Opened C-12 with @ada, @morgan."}""" else if (tool == "item_set" && "\"reason\"" !in posted.last().second) """{"ok":false,"error":"Say why: @ada works on this."}""" else if (tool == "subscriptions") """{"ok":true,"result":[{"id":4,"target_type":"ticket","target":"T-3","project":null,"unassigned_only":0}]}""" else if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
                     }
                     else -> MockResponse().setResponseCode(404).setBody("""{"error":"Not found"}""")
                 }
@@ -409,6 +423,95 @@ class LiveCompanyTest {
         assertEquals("""{"conversation":"C-5","message":"","images":[{"name":"a.png","data":"AAAA"}]}""", posted[2].second)
         assertEquals("""{"conversation":"C-5","message":"hello"}""", posted[0].second)
         assertEquals("""{"members":["ada"],"message":"hi"}""", posted[1].second)
+    }
+
+    @Test fun `a chat with several people is started, added to, renamed and concluded through forms`() = runBlocking {
+        val company = open()
+        fun sent(tool: String) = posted.last { it.first == tool }.second
+
+        var made = ""
+        val fresh = newChatForm(company) { made = it }
+        // Anyone but the reader can be chosen, by name.
+        assertEquals(listOf("ada", "loose", "morgan"), (fresh.inputs.first() as Input.Many).options.map { it.first })
+        assertEquals("Choose who it is with.", assertThrows(IllegalArgumentException::class.java) { runBlocking { fresh.run(fresh.all.associate { it.key to it.start }) } }.message)
+        fresh.run(fresh.all.associate { it.key to it.start } + mapOf("members" to "ada,morgan", "title" to " Release ", "message" to "Shall we?", "tags" to "#Ship, web"))
+        assertEquals("C-12", made)
+        assertEquals("""{"members":["ada","morgan"],"title":"Release","message":"Shall we?","tags":["ship","web"]}""", sent("conv_open"))
+
+        val about = company.talk(Address.chat("C-5")).first().about!!
+        assertEquals(listOf("Planning", listOf("manu", "morgan"), false), listOf(about.title, about.members, about.concluded))
+        // Those already in it are not offered again.
+        val add = addPeopleForm(company, "C-5", about)
+        assertEquals(listOf("ada", "loose"), (add.inputs.single() as Input.Many).options.map { it.first })
+        add.run(mapOf("people" to "ada"))
+        assertEquals("""{"conversation":"C-5","members":["ada"]}""", sent("conv_invite"))
+
+        val name = nameChatForm(company, "C-5", about)
+        val before = posted.size
+        name.run(name.all.associate { it.key to it.start })
+        assertEquals(before, posted.size)
+        name.run(name.all.associate { it.key to it.start } + ("tags" to "plan"))
+        assertEquals("""{"conversation":"C-5","tags":["plan"]}""", sent("conv_edit"))
+
+        val end = concludeForm(company, "C-5", about)
+        assertEquals("Say what came of it.", assertThrows(IllegalArgumentException::class.java) { runBlocking { end.run(mapOf("summary" to " ")) } }.message)
+        end.run(mapOf("summary" to "Friday it is."))
+        assertEquals("""{"conversation":"C-5","summary":"Friday it is."}""", sent("conv_conclude"))
+    }
+
+    @Test fun `concluded chats are read some at a time, and one that is opened says what came of it and is known by its name`() = runBlocking {
+        val company = open()
+        val first = company.concluded()
+        assertEquals(listOf("C-2" to "It is called Headcount."), first.rows.map { it.id to it.last })
+        assertEquals(listOf("ada", "manu", "morgan"), first.rows.single().members.sorted())
+        val rest = company.concluded(first.next)
+        assertEquals(listOf(listOf("C-1"), null), listOf(rest.rows.map { it.id }, rest.next))
+        val about = company.talk(Address.chat("C-2")).first().about!!
+        assertEquals(listOf(true, "It is called Headcount.", "What to call it", listOf("name")), listOf(about.concluded, about.summary, about.agenda, about.tags))
+    }
+
+    @Test fun `the list of concluded chats takes in one that is concluded and lets go of one that is written in again`() = runBlocking {
+        val company = open()
+        val list = ConcludedChats(company)
+        assertFalse(list.state.value.read)
+        list.follow(setOf("C-5", "C-6"))
+        assertEquals(listOf("C-2"), list.state.value.rows.map { it.id })
+        list.more()
+        assertEquals(listOf(listOf("C-2", "C-1"), null), listOf(list.state.value.rows.map { it.id }, list.state.value.next))
+        // C-5 is concluded: it leaves the open chats, and is among the concluded without being asked for.
+        ended = """{"id":"C-5","title":"Planning","summary":"Friday it is.","members":["@manu","@morgan"]},"""
+        list.follow(setOf("C-6"))
+        assertEquals(listOf("C-5" to "Friday it is.", "C-2" to "It is called Headcount."), list.state.value.rows.map { it.id to it.last })
+        // A reading that fails after a chat is concluded is made again for the chats open now, not for those open before.
+        ended = """{"id":"C-6","title":"With Alex","summary":"Agreed.","members":["@manu","@design:alex"]},""" + ended
+        endedFails = true
+        list.follow(emptySet())
+        assertEquals(listOf("They could not be read: Busy", listOf("C-5", "C-2")), listOf(list.state.value.failed, list.state.value.rows.map { it.id }))
+        endedFails = false
+        list.again()
+        assertEquals(listOf(null, listOf("C-6", "C-5", "C-2")), listOf(list.state.value.failed, list.state.value.rows.map { it.id }))
+        ended = """{"id":"C-5","title":"Planning","summary":"Friday it is.","members":["@manu","@morgan"]},"""
+        list.follow(setOf("C-6"))
+        // Someone writes in it: it is open again, and is gone from the concluded even before Serve says so.
+        list.follow(setOf("C-5", "C-6"))
+        assertEquals(listOf("C-2"), list.state.value.rows.map { it.id })
+        ended = ""
+        list.follow(setOf("C-5", "C-6", "C-9"))
+        assertEquals(listOf("C-2"), list.state.value.rows.map { it.id })
+        // The same open chats ask for nothing more.
+        val asked = server.requestCount
+        list.follow(setOf("C-5", "C-6", "C-9"))
+        assertEquals(asked, server.requestCount)
+    }
+
+    @Test fun `a chat made since the last look starts unread, and that of a decision does not`() = runBlocking {
+        var kept: String? = null
+        val notes = object : Notebook { override fun read() = kept; override fun write(text: String) { kept = text } }
+        open(notes)
+        // Two come into the list: a new one, and an older one the reader was only now brought into.
+        later = """{"id":"C-9","title":"New","messages":2,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@ada","@morgan"]},{"id":"C-10","kind":"decision","title":"D-7","messages":1,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@ada","@morgan"]},{"id":"C-3","title":"Older","messages":4,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@ada","@morgan"]},"""
+        val after = open(notes).snapshot.value
+        assertEquals(mapOf("C-9" to 2, "C-10" to 0, "C-3" to 0, "C-5" to 0, "C-6" to 0), after.chats.associate { it.id to it.unread })
     }
 
     @Test fun `an agent's session is read oldest first and its activity newest first, and an image as its bytes`() = runBlocking {

@@ -4,6 +4,10 @@ package io.github.turkeyman.headcount.core.sample
 
 import io.github.turkeyman.headcount.core.Company
 import io.github.turkeyman.headcount.core.TicketWork
+import io.github.turkeyman.headcount.core.ChatPage
+import io.github.turkeyman.headcount.core.ChatWork
+import io.github.turkeyman.headcount.core.model.ChatAbout
+import kotlinx.coroutines.flow.combine
 import io.github.turkeyman.headcount.core.tagsOf
 import io.github.turkeyman.headcount.core.model.CodeRef
 import io.github.turkeyman.headcount.core.model.Linked
@@ -78,7 +82,49 @@ class SampleCompany : Company {
     private val conversations = MutableStateFlow(CONVERSATIONS)
     private var nextMessage = 1000L
 
-    override fun talk(address: Address): Flow<Talk> = conversations.map { Talk(it[address.whole.key].orEmpty(), peer = address.whole.key == PEER, delivery = "queued".takeIf { address.whole.key == PEER }) }.distinctUntilChanged()
+    /** The chats that were concluded, each with what came of it in place of its last words, and what the others are for and found by. */
+    private val ended = MutableStateFlow(listOf(Chat("C-61", "Pick the release name", listOf("manu", "morgan", "steve"), "Aurora. Morgan tells the team on Monday.")))
+    private val purposes = MutableStateFlow(mapOf("C-88" to ("What ships on Friday" to listOf("release"))))
+    init { state.update { it.copy(met = ended.value) } }
+
+    override fun talk(address: Address): Flow<Talk> = combine(conversations, state, ended, purposes) { all, now, over, why ->
+        val id = address.whole.id
+        val chat = (now.chats.firstOrNull { it.id == id } ?: over.firstOrNull { it.id == id })?.takeIf { address.whole.handle == null }
+        val concluded = over.any { it.id == id }
+        Talk(all[address.whole.key].orEmpty(), peer = address.whole.key == PEER, delivery = "queued".takeIf { address.whole.key == PEER },
+            about = chat?.let { ChatAbout(it.title, why[id]?.first.orEmpty(), why[id]?.second.orEmpty(), it.members, concluded, if (concluded) it.last else "") })
+    }.distinctUntilChanged()
+
+    override val chatWork = object : ChatWork {
+        private fun change(chat: String, how: (Chat) -> Chat) {
+            state.update { now -> now.copy(chats = now.chats.map { if (it.id == chat) how(it) else it }) }
+            ended.update { all -> all.map { if (it.id == chat) how(it) else it } }
+            state.update { it.copy(met = ended.value) }
+        }
+
+        override suspend fun open(members: List<String>, title: String, message: String, agenda: String, tags: List<String>): String {
+            val id = "C-" + ((state.value.chats + ended.value).maxOf { it.id.removePrefix("C-").toInt() } + 1)
+            state.update { it.copy(chats = listOf(Chat(id, title.ifEmpty { members.joinToString(", ") { one -> "@$one" } }, listOf(me.handle) + members, message.ifEmpty { "No messages yet" })) + it.chats) }
+            purposes.update { it + (id to (agenda to tags)) }
+            if (message.isNotEmpty()) conversations.update { it + ("chat/$id" to listOf(Message(nextMessage++, me.handle, "now", message))) }
+            return id
+        }
+
+        override suspend fun add(chat: String, people: List<String>) = change(chat) { it.copy(members = (it.members + people).distinct()) }
+
+        override suspend fun edit(chat: String, title: String?, agenda: String?, tags: List<String>?) {
+            if (title != null) change(chat) { it.copy(title = title) }
+            purposes.update { all -> all + (chat to ((agenda ?: all[chat]?.first.orEmpty()) to (tags ?: all[chat]?.second.orEmpty()))) }
+        }
+
+        override suspend fun conclude(chat: String, summary: String) {
+            val open = state.value.chats.firstOrNull { it.id == chat }
+            if (open == null) change(chat) { it.copy(last = summary) }
+            else { ended.update { listOf(open.copy(last = summary, unread = 0)) + it }; state.update { it.copy(chats = it.chats - open, met = ended.value) } }
+        }
+    }
+
+    override suspend fun concluded(after: String?) = ChatPage(ended.value, null)
 
     /** The sample keeps every post in hand, so one that is asked for is among them or nowhere. */
     override suspend fun talkAround(address: Address, post: String): List<Message> = conversations.value[address.whole.key].orEmpty()

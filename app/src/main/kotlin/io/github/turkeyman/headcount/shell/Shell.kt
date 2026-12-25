@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.turkeyman.headcount.core.Company
 import io.github.turkeyman.headcount.core.ticketForm
+import io.github.turkeyman.headcount.core.newChatForm
 import androidx.compose.runtime.rememberCoroutineScope
 import io.github.turkeyman.headcount.core.serve.CompanyEntry
 import io.github.turkeyman.headcount.core.model.Address
@@ -156,6 +157,10 @@ private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, fai
                 val wrong = failed ?: trouble
                 T(wrong ?: (company.name + if (company.isSample) " · sample, nothing is saved" else ""), style = Hc.type.tiny, color = if (wrong == null) c.ink3 else c.failed)
             }
+            if (mode == Mode.Chats) {
+                val scope = rememberCoroutineScope()
+                IconButton("plus", "New chat") { workspace.fill(scope, "A chat cannot be started now") { newChatForm(company) { made -> workspace.show(Address.chat(made)) } } }
+            }
             if (mode == Mode.Tickets) {
                 val scope = rememberCoroutineScope()
                 IconButton("plus", "New ticket") { workspace.fill(scope, "A ticket cannot be made now") { ticketForm(company, null) { made -> workspace.show(Address.ticket(made)) } } }
@@ -176,7 +181,7 @@ private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, fai
             Line()
         }
 
-        Box(Modifier.weight(1f)) { ModeList(mode, now, company.me.handle, workspace) }
+        Box(Modifier.weight(1f)) { ModeList(mode, company, now, workspace) }
 
         // How much of each account is used matters when deciding who to put to work, so it stands under the team.
         if (mode == Mode.Team && now.accounts.isNotEmpty()) LimitsStrip(now, onLimits)
