@@ -34,6 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.turkeyman.headcount.Workspace
 import io.github.turkeyman.headcount.core.Company
 import io.github.turkeyman.headcount.core.NoticeList
+import io.github.turkeyman.headcount.core.announceForm
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.Notice
 import io.github.turkeyman.headcount.core.model.Snapshot
@@ -69,6 +70,7 @@ fun NoticesView(company: Company, now: Snapshot, workspace: Workspace, open: (Ad
         Segments(listOf(Choice("all", "All"), Choice("unread", "Not read")), shown) { shown = it }
         Row(Modifier.fillMaxWidth().padding(horizontal = Dim.pad).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(if (read.busy) "Marking…" else "Mark all as read", Modifier.weight(1f), enabled = waiting > 0 && !read.busy) { scope.launch { list.markRead() } }
+            Button("Announce…", Modifier.weight(1f)) { workspace.fill(scope, "Nothing can be announced now") { announceForm(company) } }
         }
         Line()
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(12.dp)) {

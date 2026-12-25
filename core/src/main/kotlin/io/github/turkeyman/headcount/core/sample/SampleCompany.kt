@@ -91,7 +91,7 @@ class SampleCompany : Company {
     override val isSample = true
     override val me = Person("manu", "Manu", "Director", PersonKind.Human, AgentState.Human, null)
 
-    private val state = MutableStateFlow(Snapshot(people(), ATTENTION, DECISIONS, CHATS, tickets(), ARTICLES, pulls(), ACCOUNTS, MODELS, me = "manu", stopped = 4, unreadNotices = 3, pools = listOf(Pool("coder", "Coder"), Pool("reviewer", "Reviewer")),
+    private val state = MutableStateFlow(Snapshot(people(), ATTENTION, DECISIONS, CHATS, tickets(), ARTICLES, pulls(), ACCOUNTS, MODELS, me = "manu", stopped = 4, unreadNotices = 3, roles = listOf(Pool("manager", "Manager"), Pool("coder", "Coder"), Pool("reviewer", "Reviewer")), pools = listOf(Pool("coder", "Coder"), Pool("reviewer", "Reviewer")),
         retired = listOf(Person("wren", "Wren", "Coder", PersonKind.Agent, AgentState.Retired, null, doing = "Finished 3 d ago"), Person("ezra", "Ezra", "Reviewer", PersonKind.Agent, AgentState.Retired, null, doing = "Retired by a person last week"))))
     override val snapshot: StateFlow<Snapshot> = state.asStateFlow()
     override val trouble: StateFlow<String?> = MutableStateFlow(null)
@@ -341,6 +341,11 @@ class SampleCompany : Company {
     override suspend fun notices(): List<Notice> = sent.value
 
     override suspend fun readNotices() { sent.update { all -> all.map { it.copy(read = true) } }; state.update { it.copy(unreadNotices = 0) } }
+
+    override suspend fun announce(message: String, recipients: List<String>, delivery: String, ticket: String?) {
+        // Whoever announces is not told their own announcement; it is listed here so that there is something to see.
+        sent.update { all -> listOf(Notice((all.size + 1).toString(), message, "just now", "now", true, announced = true)) + all }
+    }
 
     // What a made-up company cost: the same shape whatever is asked, a little less the narrower the question.
     override suspend fun cost(of: String, span: String): Cost {

@@ -179,6 +179,7 @@ class LiveCompany private constructor(
             full = fullOf(state),
             stopped = state.value("stopped")?.content?.toIntOrNull(),
             unreadNotices = state.value("unread")?.content?.toIntOrNull(),
+            roles = state.list("org").map { Pool(it.text("slug"), it.textOrNull("title") ?: it.text("slug")) },
             pools = state.list("org").filter { it.text("kind") == "worker" }.map { Pool(it.text("slug"), it.textOrNull("title") ?: it.text("slug")) },
             attention = decisions.map(::asked) + notices(inbox),
             decisions = decisions.map { Decision(it.text("id"), it.text("from").removePrefix("@"), it.textOrNull("ticket"), it.text("question"), it.strings("options"),
@@ -538,6 +539,10 @@ class LiveCompany private constructor(
     }
 
     override suspend fun readNotices() { client.post(id, "inbox/read") }
+
+    override suspend fun announce(message: String, recipients: List<String>, delivery: String, ticket: String?) {
+        client.run(id, "broadcast_notice", buildJsonObject { put("message", message); put("recipients", buildJsonArray { recipients.forEach { add(JsonPrimitive(it)) } }); put("delivery", delivery); if (ticket != null) put("ticket", ticket) })
+    }
 
     override suspend fun cost(of: String, span: String): Cost = costOf(client.read(id, burnPath(of, span)).obj(), zone)
 

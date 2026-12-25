@@ -135,6 +135,9 @@ interface Company {
     /** Marks every notice as read. */
     suspend fun readNotices()
 
+    /** Tells many at once. One of [recipients] is "@handle", "@[role]" or "#T-1" for those who follow that ticket; [delivery] is when agents see it. */
+    suspend fun announce(message: String, recipients: List<String>, delivery: String, ticket: String?)
+
     /** What work has cost in the last [span] ("1h", "24h", "7d", "30d" or "all"): of "all" the company, "P:web", "@riley", "T-12" or "S-7". */
     suspend fun cost(of: String, span: String): Cost
 

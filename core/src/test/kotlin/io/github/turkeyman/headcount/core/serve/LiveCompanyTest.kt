@@ -6,6 +6,7 @@ import io.github.turkeyman.headcount.core.Reread
 import io.github.turkeyman.headcount.core.NoticeList
 import io.github.turkeyman.headcount.core.MOST_UNREAD
 import io.github.turkeyman.headcount.core.NOTICES
+import io.github.turkeyman.headcount.core.announceForm
 import io.github.turkeyman.headcount.core.noticesListed
 import io.github.turkeyman.headcount.core.noticesWaiting
 import io.github.turkeyman.headcount.core.model.Notice
@@ -806,6 +807,25 @@ class LiveCompanyTest {
         assertEquals("You have read the latest 5. Older ones are not read yet, and are not listed here.", noticesListed(after.rows!!, 2, unreadOnly = true).second)
         assertEquals("Nothing was sent to you yet.", noticesListed(emptyList(), 0, unreadOnly = false).second)
         assertEquals("The latest 60.", noticesListed(List(NOTICES) { rows.last() }, 0, unreadOnly = false).second)
+    }
+
+    @Test fun `an announcement goes to those chosen, and to a ticket's followers only where a ticket is chosen`() = runBlocking {
+        val company = open()
+        posted.clear()
+        val form = announceForm(company)
+        // Every role can be told at once, and everyone but the one who announces.
+        val to = form.inputs.filterIsInstance<Input.Many>().single().options
+        assertEquals(listOf("@[principal]" to "Everyone who is principal", "@[manager]" to "Everyone who is manager", "@[vacant]" to "Everyone who is vacant", "@[coder]" to "Everyone who is Coder"), to.take(4))
+        assertTrue(to.none { it.first == "@manu" } && to.any { it.first == "@ada" })
+        fun refused(values: Map<String, String>) = try { runBlocking { form.run(values) }; null } catch (e: IllegalArgumentException) { e.message }
+        assertEquals("Say what is to be announced.", refused(mapOf("message" to " ", "to" to "@ada")))
+        assertEquals("Choose who is to be told.", refused(mapOf("message" to "Lunch", "to" to "")))
+        assertEquals("Choose the ticket whose followers are to be told.", refused(mapOf("message" to "Lunch", "to" to "@ada", "followers" to "yes")))
+        assertTrue(posted.isEmpty())
+        form.run(mapOf("message" to " The build is red. ", "to" to "@[coder],@ada", "delivery" to "wake_all_idle", "ticket" to "T-3", "followers" to "yes"))
+        form.run(mapOf("message" to "Lunch", "to" to "", "ticket" to "T-3", "followers" to "yes"))
+        assertEquals(listOf("broadcast_notice" to """{"message":"The build is red.","recipients":["@[coder]","@ada","#T-3"],"delivery":"wake_all_idle","ticket":"T-3"}""",
+            "broadcast_notice" to """{"message":"Lunch","recipients":["#T-3"],"delivery":"next_turn","ticket":"T-3"}"""), posted.toList())
     }
 
     @Test fun `what work cost keeps money that was told apart from money that is estimated, and says what is missing`() = runBlocking {
