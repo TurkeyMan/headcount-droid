@@ -43,6 +43,9 @@ import kotlinx.coroutines.sync.withLock
 import io.github.turkeyman.headcount.core.tagsOf
 import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.core.model.Talk
+import io.github.turkeyman.headcount.core.model.Turn
+import io.github.turkeyman.headcount.core.model.Pool
+import io.github.turkeyman.headcount.core.TeamWork
 import io.github.turkeyman.headcount.core.model.SessionRef
 import io.github.turkeyman.headcount.core.model.ToldItem
 import io.github.turkeyman.headcount.core.model.noticeOf
@@ -58,6 +61,7 @@ import io.github.turkeyman.headcount.core.model.TicketItem
 import io.github.turkeyman.headcount.core.model.TicketSummary
 import io.github.turkeyman.headcount.core.model.Warmth
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -164,6 +168,7 @@ class LiveCompany private constructor(
         return Snapshot(
             me = mine,
             people = people,
+            pools = state.list("org").filter { it.text("kind") == "worker" }.map { Pool(it.text("slug"), it.textOrNull("title") ?: it.text("slug")) },
             attention = decisions.map(::asked) + notices(inbox),
             decisions = decisions.map { Decision(it.text("id"), it.text("from").removePrefix("@"), it.textOrNull("ticket"), it.text("question"), it.strings("options"),
                 "for " + span(it.text("asked_at")), listOfNotNull(it.textOrNull("why_yours"), it.textOrNull("context")).joinToString("\n\n")) },
@@ -220,6 +225,10 @@ class LiveCompany private constructor(
                     "stopped" -> AgentState.Stopped
                     else -> AgentState.Sleeping
                 },
+                pool = s.list("positions").firstOrNull { it.text("kind") == "worker" }?.text("slug"),
+                live = s.flag("live"),
+                pausing = s.text("state") == "pausing",
+                held = s.text("state") == "held",
                 reportsTo = manager(s),
                 account = accounts.firstOrNull { providers[it.name] == runtime }?.name,
                 model = model?.textOrNull("name"),
@@ -483,6 +492,59 @@ class LiveCompany private constructor(
     }
 
     override fun settings(): List<SettingsPage> = liveSettings(client, id, name, kept.admin, now, zone)
+
+    override val teamWork = object : TeamWork {
+        override suspend fun models(): List<Triple<String, String, String>> = client.read(id, "model-options").obj().list("models")
+            .sortedWith(compareByDescending<JsonObject> { modelStrength(it.text("id")) }.thenByDescending { it.text("id") })
+            .flatMap { model -> model.strings("accounts").map { Triple(it, model.text("id"), model.textOrNull("name") ?: model.text("id")) } }
+
+        override suspend fun handOver(handle: String, to: String, note: String) {
+            client.run(id, "staff_handover", buildJsonObject { put("handle", handle); put("to", to); if (note.isNotEmpty()) put("note", note) })
+        }
+
+        override suspend fun start(position: String, ticket: String?, brief: String, account: String?, model: String?, effort: String?): String? {
+            val said = client.run(id, "worker_spawn", buildJsonObject {
+                put("position", position)
+                ticket?.let { put("ticket", it) }; if (brief.isNotEmpty()) put("brief", brief)
+                if (account != null && model != null) { put("account", account); put("model", model) }
+                effort?.let { put("effort", it) }
+            })
+            return (said as? JsonObject)?.textOrNull("worker")?.removePrefix("@")
+        }
+    }
+
+    override fun turn(handle: String): Flow<Turn?> = watching {
+        val detail = client.read(id, "staff/$handle").obj()
+        val live = (detail["active"] as? JsonObject)?.textOrNull("session")
+        detail.list("sessions").firstOrNull { live != null && it.text("id") == live && it.text("status") == "running" }
+            ?.let { Turn("$live:${it.int("turns")}", handle, live!!, it.int("turns"), it.flag("interrupting")) }
+    }
+
+    // The turns asked to stop from here: one request for a turn, however many views ask and however long Serve takes
+    // to say that the turn is stopping. Each holds how its request came out, and one who asks while it is still on
+    // its way gets that same outcome, not a word that it was taken up. A turn's key is never another's, so one that
+    // was taken up is kept; one that was refused, or whose answer never came, is let go and can be asked again.
+    private val stops = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+
+    override suspend fun stop(turn: Turn) {
+        val mine = CompletableDeferred<Unit>()
+        stops.putIfAbsent(turn.key, mine)?.let { return it.await() }
+        try {
+            client.run(id, "session_interrupt", buildJsonObject { put("session", turn.session); put("expected_turns", turn.turns) })
+            mine.complete(Unit)
+        } catch (e: Exception) {
+            stops.remove(turn.key, mine)
+            // The one who asked first may have left; to the others that is an answer that never came.
+            mine.completeExceptionally(if (e is CancellationException) ServeUnavailable("The one who asked for the stop left before the answer came.") else e)
+            throw e
+        }
+    }
+
+    override fun isStopping(turn: Turn): Boolean = turn.stopping || stops[turn.key]?.let { it.isCompleted && !it.isCancelled } == true
+
+    override suspend fun pause(handle: String, paused: Boolean, now: Boolean) {
+        client.run(id, "staff_pause", buildJsonObject { put("handle", handle); put("paused", paused); if (now) put("now", true) })
+    }
 
     override suspend fun retire(handle: String) { client.run(id, "staff_retire", buildJsonObject { put("handle", handle) }) }
 

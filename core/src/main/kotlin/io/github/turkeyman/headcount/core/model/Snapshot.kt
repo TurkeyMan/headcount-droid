@@ -16,6 +16,8 @@ data class Snapshot(
     val models: List<ModelInfo> = emptyList(),
     /** Those who have retired, the latest first. They stand apart from the team and report to no one. */
     val retired: List<Person> = emptyList(),
+    /** The pools workers can be started from. */
+    val pools: List<Pool> = emptyList(),
     /** The reader's own handle. */
     val me: String = "",
     /** Chats that were read here and are not among [chats], such as one that was concluded: enough to call each by its name. */

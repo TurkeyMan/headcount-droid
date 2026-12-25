@@ -68,6 +68,12 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.TurnStop
+import io.github.turkeyman.headcount.core.handOverForm
+import io.github.turkeyman.headcount.core.handsOver
+import io.github.turkeyman.headcount.core.isFree
+import io.github.turkeyman.headcount.core.workerForm
+
 import io.github.turkeyman.headcount.core.addPeopleForm
 import io.github.turkeyman.headcount.core.concludeForm
 import io.github.turkeyman.headcount.core.nameChatForm
@@ -258,6 +264,15 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
     var choosing by rememberSaveable(address.key) { mutableStateOf(false) }
     var standing by rememberSaveable(address.key) { mutableStateOf(false) }
     var changing by rememberSaveable(address.key) { mutableStateOf(false) }
+    // While an agent is in a turn, that turn can be stopped from beside Send, over its chat and its session alike.
+    val turn by remember(address) { if (person?.kind == PersonKind.Agent) company.turn(person.handle) else kotlinx.coroutines.flow.flowOf(null) }.collectAsStateWithLifecycle(null)
+    val stopper = remember(address) { TurnStop(company) }
+    val stopped by stopper.state.collectAsStateWithLifecycle()
+    val stopNote = stopped.note
+    LaunchedEffect(turn) { stopper.seen(turn) }
+    // Read again whenever what the stopper holds changes.
+    val stopping = stopped.let { stopper.waiting(turn) }
+    val onStop: (() -> Unit)? = turn?.let { shown -> { scope.launch { stopper.stop(shown) } } }
     // Every image attached in this conversation, in order, for the viewer to turn through.
     var viewing by rememberSaveable(address.key) { mutableStateOf<String?>(null) }
     val images = remember(latest) { latest.filter { !it.afar }.flatMap { parseMarkdown(it.text).filterIsInstance<Block.Image>() }.map { Viewed(it.id, it.name) }.distinctBy { it.id } }
@@ -311,7 +326,8 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
                 // What is written here is typed into the session itself, where a message would wait for the agent to read it.
                 var refused by remember { mutableStateOf<String?>(null) }
                 refused?.let { Box(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) { Callout(Tone.Failed) { T(it, lines = 4) } } }
-                Composer(off = retiredNote, draft = workspace.drafts["tell:" + address.key].orEmpty(), onDraft = { workspace.drafts["tell:" + address.key] = it }, hint = "Type into the session") { text ->
+                stopNote?.let { T(it, Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, c.ink2, lines = 3) }
+                Composer(off = retiredNote, draft = workspace.drafts["tell:" + address.key].orEmpty(), onDraft = { workspace.drafts["tell:" + address.key] = it }, hint = "Type into the session", onStop = onStop, stopping = stopping) { text ->
                     workspace.drafts.remove("tell:" + address.key); refused = null
                     scope.launch { try { company.tell(person!!.handle, text) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { refused = "Not typed in: " + (e.message ?: "no answer") } }
                 }
@@ -353,8 +369,9 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
                 // Pictures chosen wait in a tray until sent. Another company is sent words only.
                 val pick = rememberPicturePicker(Picture.MOST - pictures.size) { picked, why -> pictures = (pictures + picked).take(Picture.MOST); refusedPost = why }
                 PictureTray(pictures) { pictures = pictures - it }
+                stopNote?.let { T(it, Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, c.ink2, lines = 3) }
                 Composer(off = retiredNote, draft = workspace.drafts[address.key].orEmpty(), onDraft = { workspace.drafts[address.key] = it }, hint = "Message " + (person?.name ?: if (talk.peer) "their company" else "the group"),
-                    onAttach = pick.takeIf { !talk.peer && pictures.size < Picture.MOST }, withPictures = pictures.isNotEmpty()) { text ->
+                    onAttach = pick.takeIf { !talk.peer && pictures.size < Picture.MOST }, withPictures = pictures.isNotEmpty(), onStop = onStop, stopping = stopping) { text ->
                     // The message stands in the chat at once and the field clears. If the company refuses it, it is taken
                     // out and the words and pictures go back to be sent again.
                     val going = pictures
@@ -376,7 +393,9 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
         }
     }
     viewing?.let { id -> if (images.isNotEmpty()) ImageViewer(images, id, company::image) { viewing = null } }
-    if (standing && person != null) Sheet(person.name, { standing = false }) { Standing(company, person) { gone -> standing = false; if (gone) workspace.close(address) } }
+    if (standing && person != null) Sheet(person.name, { standing = false }) {
+        Standing(company, person, onHandOver = { standing = false; workspace.fill(scope, "${person.name} cannot hand over now") { handOverForm(company, person) } }.takeIf { handsOver(company, person) }) { gone -> standing = false; if (gone) workspace.close(address) }
+    }
     if (choosing && person != null) Sheet("Model for ${person.name}", { choosing = false }) { ModelPicker(company, person) { choosing = false } }
     talk.about?.takeIf { changing && person == null }?.let { about ->
         Sheet("This chat", { changing = false }) {
@@ -465,9 +484,12 @@ private fun AgentHeader(now: Snapshot, person: Person, open: (Address) -> Unit, 
 /**
  * Where a message is written. Enter starts a new line, as it must with an on-screen keyboard that corrects words on
  * Enter; only the button sends. The draft belongs to the view and is kept when the view is left.
+ *
+ * With [onStop] there is a turn to stop, and a button beside Send that stops it; while [stopping] it waits for that
+ * turn to end.
  */
 @Composable
-private fun Composer(draft: String, onDraft: (String) -> Unit, hint: String, onAttach: (() -> Unit)? = null, withPictures: Boolean = false, off: String? = null, onSend: (String) -> Unit) {
+private fun Composer(draft: String, onDraft: (String) -> Unit, hint: String, onAttach: (() -> Unit)? = null, withPictures: Boolean = false, off: String? = null, onStop: (() -> Unit)? = null, stopping: Boolean = false, onSend: (String) -> Unit) {
     val c = Hc.colors
     Line(strong = true)
     // Where nothing can be sent, the field gives way to the reason.
@@ -482,6 +504,10 @@ private fun Composer(draft: String, onDraft: (String) -> Unit, hint: String, onA
                     inner()
                 }
             })
+        if (onStop != null) Box(Modifier.height(Dim.touch).background(c.raised, Shape).border(Dim.line, if (stopping) c.line else c.lineStrong, Shape)
+            .tap(label = "Stop the turn it is in at once, maybe midway through a step. It is not paused.", enabled = !stopping, onTap = onStop).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+            T(if (stopping) "Stopping…" else "Stop", style = Hc.type.small.copy(fontWeight = FontWeight.Bold), color = if (stopping) c.ink3 else c.ink)
+        }
         val ready = draft.isNotBlank() || withPictures
         Box(Modifier.size(Dim.touch).background(if (ready) c.accent else c.line, Shape).tap(enabled = ready) { onSend(draft.trim()) }.semantics { contentDescription = "Send" }, contentAlignment = Alignment.Center) {
             Icon("send", if (ready) c.accentInk else c.ink3, size = 22.dp)
@@ -582,6 +608,10 @@ private fun TicketView(company: Company, id: String, workspace: Workspace, open:
             if (ticket.priority != "normal") Pill(ticket.priority + " priority")
             Spacer(Modifier.weight(1f))
             Button("Change…") { fill { ticketForm(company, id) } }
+        }
+        // A ticket that is nobody's can be given to a worker started for it.
+        if (company.snapshot.collectAsStateWithLifecycle().value.pools.isNotEmpty() && isFree(t.assignee, t.status)) Button("Start a worker…", Modifier.fillMaxWidth()) {
+            workspace.fill(scope, "No worker can be started now") { workerForm(company, ticket = t) { made -> round++; open(Address.chatWith(made)) } }
         }
         T(t.title, style = Hc.type.large, lines = 4)
         if (t.now.isNotEmpty()) Callout(Tone.None) {
