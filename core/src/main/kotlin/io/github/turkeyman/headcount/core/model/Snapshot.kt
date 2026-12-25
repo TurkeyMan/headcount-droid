@@ -22,6 +22,8 @@ data class Snapshot(
     val stopped: Int? = null,
     /** How many notices the reader has not read, older ones than those listed too; null where the company does not say. */
     val unreadNotices: Int? = null,
+    /** Every role of the company, by its id and title: an announcement can go to all who hold one. */
+    val roles: List<Pool> = emptyList(),
     /** The pools workers can be started from. */
     val pools: List<Pool> = emptyList(),
     /** The reader's own handle. */

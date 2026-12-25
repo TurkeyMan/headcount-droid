@@ -4,6 +4,9 @@ package io.github.turkeyman.headcount.core
 
 import io.github.turkeyman.headcount.core.model.Notice
 import io.github.turkeyman.headcount.core.serve.ServeUnavailable
+import io.github.turkeyman.headcount.core.settings.Field
+import io.github.turkeyman.headcount.core.settings.Fold
+import io.github.turkeyman.headcount.core.settings.Input
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -82,5 +85,30 @@ fun noticesListed(rows: List<Notice>, counted: Int?, unreadOnly: Boolean): Pair<
         !unreadOnly -> "Nothing was sent to you yet."
         older > 0 -> "You have read the latest ${rows.size}. Older ones are not read yet, and are not listed here."
         else -> "You have read them all."
+    }
+}
+
+/** The form that tells many people one thing, without a chat and without an answer. */
+fun announceForm(company: Company): Field.Form {
+    val now = company.snapshot.value
+    val tickets = now.tickets.filter { it.status !in setOf("done", "cancelled") }
+    val people = now.people.filter { it.handle != company.me.handle }.sortedBy { it.name.lowercase() }
+    return Field.Form("Announce", listOf(
+        Input.Text("message", "What", long = true, max = 500),
+        Input.Many("to", "To", now.roles.map { "@[${it.id}]" to "Everyone who is ${it.title}" } + people.map { "@${it.handle}" to "${it.name} (@${it.handle})" }),
+        Input.Choice("delivery", "Agents see it", listOf("next_turn" to "at their next turn", "wake_related_idle" to "at once if it is about the ticket they are on; others at their next turn",
+            "wake_all_idle" to "at once, which wakes those who are idle"), value = "next_turn", help = "One that is working sees it at its next turn. None is started for it.")),
+        "Send it", "Something short that others should know now. It goes to each of them as a notice, and nobody is asked to answer. What must be found again later belongs in an article.",
+        folds = listOf(Fold("About a ticket", listOf(
+            Input.Choice("ticket", "Ticket", listOf("" to "None") + tickets.map { it.id to "${it.id} ${it.title}" }),
+            Input.Choice("followers", "Its followers", listOf("" to "are not told", "yes" to "are told as well")))))) { values ->
+        val message = values["message"].orEmpty().trim().ifEmpty { throw IllegalArgumentException("Say what is to be announced.") }
+        val ticket = values["ticket"].orEmpty()
+        val followers = values["followers"] == "yes"
+        if (followers && ticket.isEmpty()) throw IllegalArgumentException("Choose the ticket whose followers are to be told.")
+        val to = values["to"].orEmpty().split(',').filter { it.isNotEmpty() } + listOfNotNull("#$ticket".takeIf { followers })
+        if (to.isEmpty()) throw IllegalArgumentException("Choose who is to be told.")
+        company.announce(message, to, values["delivery"].orEmpty().ifEmpty { "next_turn" }, ticket.ifEmpty { null })
+        null
     }
 }
