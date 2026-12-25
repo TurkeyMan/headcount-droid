@@ -129,6 +129,15 @@ fun AttentionList(now: Snapshot, workspace: Workspace) {
         items(now.attention, key = { it.address.key + it.kind }) { item ->
             ListRow(item.address, item.title, workspace, detail = item.detail, lead = { KindSquare(item.kind) })
         }
+        // Where work is stopped is not the reader's to answer, so it stands after what is, with how much of it there is.
+        now.stopped?.let { stopped ->
+            item { SectionTitle("Across the company") }
+            item {
+                ListRow(Address.stopped, "Stopped work", workspace, detail = if (stopped == 0) "Nothing is stopped" else "Blocked tickets and agents who stopped without a word",
+                    lead = { Box(Modifier.size(30.dp).background(Hc.colors.line.copy(alpha = 0.5f), Shape), contentAlignment = Alignment.Center) { Icon("rest", Hc.colors.ink2, size = 18.dp) } },
+                    trailing = { Count(stopped, quiet = true) })
+            }
+        }
     }
 }
 

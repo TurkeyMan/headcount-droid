@@ -2,11 +2,17 @@ package io.github.turkeyman.headcount.core.serve
 
 import io.github.turkeyman.headcount.core.ConcludedChats
 import io.github.turkeyman.headcount.core.TurnStop
+import io.github.turkeyman.headcount.core.Reread
+import io.github.turkeyman.headcount.core.model.Stoppages
 import io.github.turkeyman.headcount.core.handOverForm
 import io.github.turkeyman.headcount.core.handsOver
 import io.github.turkeyman.headcount.core.isFree
 import io.github.turkeyman.headcount.core.workerForm
 import io.github.turkeyman.headcount.core.model.Pool
+import io.github.turkeyman.headcount.core.model.BlockedTicket
+import io.github.turkeyman.headcount.core.model.ReasonCount
+import io.github.turkeyman.headcount.core.model.SilentAgent
+import io.github.turkeyman.headcount.core.model.StopWeek
 import io.github.turkeyman.headcount.core.model.TicketSummary
 import io.github.turkeyman.headcount.core.pauseWays
 import io.github.turkeyman.headcount.core.model.Turn
@@ -70,6 +76,7 @@ class LiveCompanyTest {
     private val posted = mutableListOf<Pair<String, String>>()
     // A chat that is made while the app is in use: it is not there at first.
     @Volatile private var later = ""
+    @Volatile private var noWeeks = false
     @Volatile private var held: Pair<java.util.concurrent.CountDownLatch, Boolean>? = null
     // A chat that was concluded while the app is in use: it is not among them at first.
     @Volatile private var ended = ""
@@ -77,7 +84,7 @@ class LiveCompanyTest {
 
     // Whether the server runs as many agents as it can, so that one who is to start has to wait.
     @Volatile private var crowded = false
-    private val state = """{"me":"manu",
+    private val state = """{"me":"manu","stopped":2,
       "decisions":[{"id":"D-7","kind":"decision","from":"@riley","ticket":"T-3","question":"Which way?","options":["Left","Right"],"status":"open","asked_at":"2026-01-01T10:00:00Z","card":"card-1","why_yours":"You own it","context":null}],
       "accounts":[{"name":"main","provider":"claude","windows":[{"key":"k","duration_ms":18000000,"label":"5-hour","used_pct":16.4,"resets_at":"2026-01-01T13:00:00+00:00"},{"key":"f","label":"Fable","used_pct":95,"resets_at":"2026-01-03T12:00:00+00:00"},{"key":"g","label":"Credit","used_pct":40,"resets_at":null}]}],
       "org":[{"slug":"principal","reports_to":null},{"slug":"manager","reports_to":"principal"},{"slug":"vacant","reports_to":"manager"},{"slug":"coder","title":"Coder","kind":"worker","reports_to":"vacant"}],
@@ -97,6 +104,12 @@ class LiveCompanyTest {
                     path == "/api/auth/login" -> ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}""")
                     path == "/api/auth/me" -> ok("""{"id":7}""")
                     path == "/api/company/acme/state" -> ok(state.replace("{\"me\":", "{\"places\":{\"taken\":${if (crowded) 3 else 1},\"of\":3},\"me\":").let { if (crowded) it.replace("\"state\":\"sleeping\"", "\"state\":\"queued\"") else it })
+                    path == "/api/company/acme/stoppages" -> ok("""{"blocked":[{"ticket":"T-3","title":"Build it","assignee":"@ada","owner":"@morgan","since":"2026-01-01T10:00:00Z","reason":"Waiting on D-7","resolve":"@manu","now":"Half done"},{"ticket":"T-4","title":"Ship it","assignee":null,"owner":"@morgan","since":"2026-01-01T11:00:00Z","reason":null,"resolve":null,"now":"Stuck"}],
+                      "silent":[{"who":"@ada","session":"S-9","ticket":"T-3","title":"Build it","owner":"@morgan","since":"2026-01-01T11:30:00Z"},{"who":"@loose","session":"S-2","ticket":null,"title":null,"owner":null,"since":"2026-01-01T09:00:00Z"}],
+                      "categories":[{"category":"waiting","help":""},{"category":"blocked","help":""},{"category":"napping","help":""},{"category":"other","help":""}],
+                      "counts":[{"category":"waiting","week":3,"total":40},{"category":"blocked","week":0,"total":5},{"category":"napping","week":1,"total":1},{"category":"other","week":2,"total":9}],
+                      "weekly":[{"week":"2025-12-08","counts":[{"category":"waiting","count":4},{"category":"blocked","count":0}]},{"week":"2025-12-22","counts":[{"category":"waiting","count":2},{"category":"napping","count":1}]}],
+                      "otherReasons":[{"category":"other","reason":"Out of context","week":2,"total":9}],"nudges":{"week":1,"total":12},"silents":{"week":0,"total":3}}""".let { if (noWeeks) it.replace(Regex("\"weekly\":\\[.*\\}\\]\\}\\],"), "\"weekly\":[],") else it })
                     path == "/api/company/acme/conversation-page?mode=mine&status=concluded&limit=40" -> if (endedFails) MockResponse().setResponseCode(500).setBody("""{"error":"Busy"}""") else ok("""{"rows":[$ended{"id":"C-2","title":"Naming","summary":"It is called Headcount.","members":["@manu","@ada","@morgan"]}],"hasMore":true,"nextCursor":"c 2"}""")
                     path == "/api/company/acme/conversation-page?mode=mine&status=concluded&limit=40&cursor=c%202" -> ok("""{"rows":[{"id":"C-1","title":"Old","summary":"","members":["@manu"]}],"hasMore":false,"nextCursor":null}""")
                     path == "/api/company/acme/conversation-page?mode=mine&status=open&limit=100" -> ok("""{"rows":[$later{"id":"C-5","title":"Planning","messages":3,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@morgan"]},{"id":"C-6","title":"@manu ↔ @design:alex","messages":2,"updated_at":"2026-01-01T11:30:00Z","members":["@manu","@design:alex"],"cross_company":true}]}""")
@@ -691,6 +704,57 @@ class LiveCompanyTest {
         val morgan = full.person("morgan")!!
         assertEquals(listOf(AgentState.Crowded, "Waiting for a free place (3 of 3 agents working)"), listOf(morgan.state, morgan.doing))
         assertEquals(AgentState.Working, full.person("ada")!!.state)
+    }
+
+    @Test fun `reasons counted in all are given where no week has any`() = runBlocking {
+        noWeeks = true
+        val stopped = open().stoppages()
+        assertEquals(emptyList<StopWeek>(), stopped.weeks)
+        assertEquals(ReasonCount("Waiting on someone", 3, 40), stopped.reasons.first())
+        // There is nothing to draw, and there are counts to show.
+        assertEquals(false to true, stopped.charted to stopped.counted)
+        // Where nothing was ever counted, there are none.
+        assertEquals(false to false, stopped.copy(reasons = stopped.reasons.map { it.copy(week = 0, total = 0) }).let { it.charted to it.counted })
+    }
+
+    @Test fun `what is read again keeps what it had when a reading fails, says so, and stops saying so when one succeeds`() = runBlocking {
+        val company = open()
+        var fails: Exception? = null
+        val reading = Reread { fails?.let { throw it }; company.stoppages() }
+        assertEquals(Reread.State<Stoppages>(), reading.state.value)
+        reading.once()
+        val read = reading.state.value.value!!
+        assertEquals(listOf(2, 2, null), listOf(read.blocked.size, read.silent.size, reading.state.value.failed))
+        fails = ServeUnavailable("Could not reach Serve.")
+        reading.once()
+        assertEquals(Reread.State(read, "Could not reach Serve."), reading.state.value)
+        fails = null
+        reading.once()
+        assertEquals(Reread.State(read, null), reading.state.value)
+        // One that has never been read has nothing to keep, and says why.
+        val never = Reread<Stoppages> { throw IllegalStateException("Not yours to read.") }
+        never.once()
+        assertEquals(Reread.State<Stoppages>(null, "Not yours to read."), never.state.value)
+        // It is read again as time passes, until whoever shows it goes away.
+        var times = 0
+        val kept = launch { Reread { ++times }.keep(5) }
+        while (times < 3) kotlinx.coroutines.delay(5)
+        kept.cancel()
+    }
+
+    @Test fun `where work is stopped says why and who can settle it, and counts the reasons week by week`() = runBlocking {
+        val company = open()
+        // How much is stopped is known before the view of it is opened.
+        assertEquals(listOf(2, "Stopped work", "2 stopped"), company.snapshot.value.let { now -> listOf(now.stopped, now.describe(Address.stopped).title, now.describe(Address.stopped).subtitle) })
+        val stopped = company.stoppages()
+        assertEquals(listOf(BlockedTicket("T-3", "Build it", "Waiting on D-7", "@manu", "ada", "2 h ago"), BlockedTicket("T-4", "Ship it", "Stuck", null, null, "1 h ago")), stopped.blocked)
+        assertEquals(listOf(SilentAgent("ada", "T-3", "Build it", "morgan", "30 min ago"), SilentAgent("loose", null, null, null, "3 h ago")), stopped.silent)
+        // The reasons known here stand first and in their own order; one that is not goes by the name Serve gives it.
+        assertEquals(listOf(ReasonCount("Waiting on someone", 3, 40), ReasonCount("Blocked", 0, 5), ReasonCount("Something else", 2, 9), ReasonCount("napping", 1, 1)), stopped.reasons)
+        assertEquals(listOf(ReasonCount("Out of context", 2, 9)), stopped.others)
+        // A week in which nobody stopped stands as an empty one, and a reason not given in a week is not in it.
+        assertEquals(listOf(StopWeek("8 Dec", mapOf("Waiting on someone" to 4)), StopWeek("15 Dec", emptyMap()), StopWeek("22 Dec", mapOf("Waiting on someone" to 2, "napping" to 1))), stopped.weeks)
+        assertEquals(listOf(12, 1, 3, 0), listOf(stopped.asked.total, stopped.asked.week, stopped.unanswered.total, stopped.unanswered.week))
     }
 
     @Test fun `an agent's session is read oldest first and its activity newest first, and an image as its bytes`() = runBlocking {

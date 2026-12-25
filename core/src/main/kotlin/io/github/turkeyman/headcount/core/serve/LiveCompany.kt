@@ -45,6 +45,11 @@ import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.core.model.Talk
 import io.github.turkeyman.headcount.core.model.Turn
 import io.github.turkeyman.headcount.core.model.Pool
+import io.github.turkeyman.headcount.core.model.BlockedTicket
+import io.github.turkeyman.headcount.core.model.ReasonCount
+import io.github.turkeyman.headcount.core.model.SilentAgent
+import io.github.turkeyman.headcount.core.model.StopWeek
+import io.github.turkeyman.headcount.core.model.Stoppages
 import io.github.turkeyman.headcount.core.TeamWork
 import io.github.turkeyman.headcount.core.model.SessionRef
 import io.github.turkeyman.headcount.core.model.ToldItem
@@ -169,6 +174,7 @@ class LiveCompany private constructor(
             me = mine,
             people = people,
             full = fullOf(state),
+            stopped = state.value("stopped")?.content?.toIntOrNull(),
             pools = state.list("org").filter { it.text("kind") == "worker" }.map { Pool(it.text("slug"), it.textOrNull("title") ?: it.text("slug")) },
             attention = decisions.map(::asked) + notices(inbox),
             decisions = decisions.map { Decision(it.text("id"), it.text("from").removePrefix("@"), it.textOrNull("ticket"), it.text("question"), it.strings("options"),
@@ -499,6 +505,28 @@ class LiveCompany private constructor(
 
     override fun settings(): List<SettingsPage> = liveSettings(client, id, name, kept.admin, now, zone)
 
+    override suspend fun stoppages(): Stoppages {
+        val given = client.read(id, "stoppages").obj()
+        // The reasons Serve knows, in the order a chart draws them; one that is not known here goes by the name Serve gives it.
+        val known = given.list("categories").map { it.text("category") }
+        val order = REASONS.keys.filter { it in known } + known.filter { it !in REASONS }
+        fun words(category: String) = REASONS[category] ?: category
+        fun tally(row: JsonObject?, reason: String) = ReasonCount(reason, row?.int("week") ?: 0, row?.int("total") ?: 0)
+        // A week in which nobody stopped is not among those given, and stands as an empty one.
+        val weeks = given.list("weekly").mapNotNull { week -> try { java.time.LocalDate.parse(week.text("week")) } catch (_: Exception) { null }?.let { it to week.list("counts") } }.toMap()
+        val last = weeks.keys.maxOrNull()
+        val first = last?.let { maxOf(weeks.keys.min(), it.minusWeeks(STOP_WEEKS - 1L)) }
+        return Stoppages(
+            blocked = given.list("blocked").map { BlockedTicket(it.text("ticket"), it.text("title"), it.textOrNull("reason") ?: it.textOrNull("now"), it.textOrNull("resolve"), it.textOrNull("assignee")?.removePrefix("@"), ago(it.text("since"))) },
+            silent = given.list("silent").map { SilentAgent(it.text("who").removePrefix("@"), it.textOrNull("ticket"), it.textOrNull("title"), it.textOrNull("owner")?.removePrefix("@"), ago(it.text("since"))) },
+            reasons = order.map { category -> tally(given.list("counts").firstOrNull { it.text("category") == category }, words(category)) },
+            others = given.list("otherReasons").map { tally(it, it.text("reason")) },
+            weeks = if (first == null || last == null) emptyList() else generateSequence(first) { it.plusWeeks(1) }.takeWhile { !it.isAfter(last) }.map { at ->
+                StopWeek(at.format(java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.ENGLISH)), weeks[at].orEmpty().filter { it.int("count") > 0 }.associate { words(it.text("category")) to it.int("count") })
+            }.toList(),
+            asked = tally(given["nudges"] as? JsonObject, ""), unanswered = tally(given["silents"] as? JsonObject, ""))
+    }
+
     override val teamWork = object : TeamWork {
         override suspend fun models(): List<Triple<String, String, String>> = client.read(id, "model-options").obj().list("models")
             .sortedWith(compareByDescending<JsonObject> { modelStrength(it.text("id")) }.thenByDescending { it.text("id") })
@@ -749,6 +777,8 @@ class LiveCompany private constructor(
         private val UNDER_WAY = setOf("in progress", "review", "blocked")
         private const val MESSAGES_MS = 3_000L
 
+private const val STOP_WEEKS = 26
+private val REASONS = linkedMapOf("waiting" to "Waiting on someone", "blocked" to "Blocked", "done" to "Nothing left to do", "needs-human" to "Needs a person", "other" to "Something else")
         /** A prompt and the memories under it change seldom. */
         private const val CONTEXT_MS = 15_000L
         private val TIME = DateTimeFormatter.ofPattern("HH:mm")

@@ -2,6 +2,7 @@ package io.github.turkeyman.headcount.core
 
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.Turn
+import io.github.turkeyman.headcount.core.model.Stoppages
 import io.github.turkeyman.headcount.core.model.AgentContext
 import io.github.turkeyman.headcount.core.model.Article
 import io.github.turkeyman.headcount.core.model.LogEntry
@@ -121,6 +122,9 @@ interface Company {
 
     /** Pauses an agent, or lets it carry on. [now] stops a turn that has not ended by itself. */
     suspend fun pause(handle: String, paused: Boolean, now: Boolean = false)
+
+    /** Where work is stopped and why agents stopped, as it is now. */
+    suspend fun stoppages(): Stoppages
 
     /** Moving work between people, for the forms in Turns.kt. */
     val teamWork: TeamWork

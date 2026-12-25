@@ -18,6 +18,8 @@ data class Snapshot(
     val retired: List<Person> = emptyList(),
     /** How many agents work, in words, while the server can run no more and the next has to wait; else null. */
     val full: String? = null,
+    /** How many tickets are blocked and agents silent; null where the company does not say. */
+    val stopped: Int? = null,
     /** The pools workers can be started from. */
     val pools: List<Pool> = emptyList(),
     /** The reader's own handle. */
@@ -69,6 +71,7 @@ data class Snapshot(
             Address.Kind.Pull -> pulls.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Pull, it.title, "#${it.id}", it.state) }
             Address.Kind.Article -> articles.firstOrNull { it.slug == id }?.let { return Described(Address.Kind.Article, it.title, it.title, it.tags.joinToString(", ")) }
             Address.Kind.Decision -> decisions.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Decision, it.question, it.id, "Decision") }
+            Address.Kind.Stopped -> return Described(Address.Kind.Stopped, "Stopped work", "Stopped work", stopped?.let { if (it == 0) "Nothing is stopped" else "$it stopped" } ?: "")
             null -> {}
         }
         return Described(null, address.key, address.key, "Not found")

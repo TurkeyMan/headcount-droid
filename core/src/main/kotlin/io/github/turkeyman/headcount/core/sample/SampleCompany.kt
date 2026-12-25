@@ -47,6 +47,11 @@ import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.core.model.Talk
 import io.github.turkeyman.headcount.core.model.Turn
 import io.github.turkeyman.headcount.core.model.Pool
+import io.github.turkeyman.headcount.core.model.BlockedTicket
+import io.github.turkeyman.headcount.core.model.ReasonCount
+import io.github.turkeyman.headcount.core.model.SilentAgent
+import io.github.turkeyman.headcount.core.model.StopWeek
+import io.github.turkeyman.headcount.core.model.Stoppages
 import io.github.turkeyman.headcount.core.TeamWork
 import io.github.turkeyman.headcount.core.model.SessionRef
 import io.github.turkeyman.headcount.core.model.noticeOf
@@ -77,7 +82,7 @@ class SampleCompany : Company {
     override val isSample = true
     override val me = Person("manu", "Manu", "Director", PersonKind.Human, AgentState.Human, null)
 
-    private val state = MutableStateFlow(Snapshot(people(), ATTENTION, DECISIONS, CHATS, tickets(), ARTICLES, pulls(), ACCOUNTS, MODELS, me = "manu", pools = listOf(Pool("coder", "Coder"), Pool("reviewer", "Reviewer")),
+    private val state = MutableStateFlow(Snapshot(people(), ATTENTION, DECISIONS, CHATS, tickets(), ARTICLES, pulls(), ACCOUNTS, MODELS, me = "manu", stopped = 4, pools = listOf(Pool("coder", "Coder"), Pool("reviewer", "Reviewer")),
         retired = listOf(Person("wren", "Wren", "Coder", PersonKind.Agent, AgentState.Retired, null, doing = "Finished 3 d ago"), Person("ezra", "Ezra", "Reviewer", PersonKind.Agent, AgentState.Retired, null, doing = "Retired by a person last week"))))
     override val snapshot: StateFlow<Snapshot> = state.asStateFlow()
     override val trouble: StateFlow<String?> = MutableStateFlow(null)
@@ -305,6 +310,17 @@ class SampleCompany : Company {
                 }, empty = "You have no tokens."))))
         },
     )
+
+    override suspend fun stoppages(): Stoppages = state.value.let { now ->
+        Stoppages(
+            blocked = now.tickets.filter { it.status == "blocked" }.take(3).mapIndexed { at, it -> BlockedTicket(it.id, it.title, listOf("Waiting on D-14: the replay depth is not decided.", "The staging Serve has no test account.", null)[at % 3], listOf("D-14", "@manu", null)[at % 3], it.assignee, listOf("2 h", "40 min", "1 d")[at % 3] + " ago") },
+            silent = listOf(SilentAgent("hugo", "T-446", "Rework the inbox", "steve", "3 h ago")),
+            reasons = listOf(ReasonCount("Waiting on someone", 14, 212), ReasonCount("Blocked", 3, 41), ReasonCount("Nothing left to do", 22, 380), ReasonCount("Needs a person", 2, 19), ReasonCount("Something else", 4, 57)),
+            others = listOf(ReasonCount("Waiting for the merge train to pass T-412", 2, 9), ReasonCount("Out of context; handed over", 1, 6), ReasonCount("The reviewer asked for a rest", 1, 2)),
+            weeks = listOf("1 Dec" to listOf(9, 2, 15, 1, 3), "8 Dec" to listOf(12, 4, 19, 0, 2), "15 Dec" to listOf(11, 1, 24, 3, 5), "22 Dec" to listOf(14, 3, 22, 2, 4)).map { (label, counts) ->
+                StopWeek(label, listOf("Waiting on someone", "Blocked", "Nothing left to do", "Needs a person", "Something else").zip(counts).filter { it.second > 0 }.toMap()) },
+            asked = ReasonCount("", 6, 88), unanswered = ReasonCount("", 1, 7))
+    }
 
     override val teamWork = object : TeamWork {
         override suspend fun models(): List<Triple<String, String, String>> = listOf(Triple("Claude Max · work", "opus-5-5", "Opus 5.5"), Triple("Claude Max · work", "sonnet-5", "Sonnet 5"), Triple("ChatGPT Pro", "gpt-sol", "Sol"))
