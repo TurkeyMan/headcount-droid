@@ -85,6 +85,12 @@ interface Company {
     /** Making and changing tickets, for the forms in Tickets.kt. */
     val ticketWork: TicketWork
 
+    /** All that was kept of what a run on a ticket wrote, by the run's id. */
+    suspend fun proofLog(run: String): String
+
+    /** The picture taken of a run on a ticket; null when it cannot be had. */
+    suspend fun proofPicture(run: String): ByteArray?
+
     suspend fun article(slug: String): Article?
 
     /** Says [text] in a conversation, with any [pictures]. A first message to a person opens their chat. */

@@ -236,7 +236,45 @@ data class TicketDetail(
     /** Where its code is, and whether the reader may say so. */
     val code: List<CodeRef> = emptyList(),
     val mayCode: Boolean = false,
-)
+    /** Its kind where it is no plain task, the day it is due as 2026-12-31, and the milestone it counts towards. */
+    val kind: String? = null,
+    val due: String? = null,
+    val milestone: String? = null,
+    val label: String? = null,
+    val created: String = "",
+    val updated: String = "",
+    /** The ticket that was being done when this one was found. */
+    val from: TicketLink? = null,
+    /** The folders on the server it gives whoever works on it. */
+    val folders: List<String> = emptyList(),
+    val spend: Spend? = null,
+    /** Its GitHub issue: the address, and its name as "owner/repo#5". */
+    val issue: Pair<String, String>? = null,
+    val links: List<Linked> = emptyList(),
+    val signedOff: SignOff? = null,
+    /** What was run to prove it, newest first. */
+    val runs: List<ProofRun> = emptyList(),
+) {
+    /** Whether the day it is due is before [today], given as 2026-12-31, with the work still to do. */
+    fun late(today: String): Boolean = due != null && due < today && summary.status !in setOf("done", "cancelled", "signed off")
+}
+
+/** What work has cost: [says] in a few words, [more] the whole of it, a fact to a line. */
+data class Spend(val says: String, val more: String)
+
+/** Something a ticket is linked to, by its reference such as "C-5" or "kb:deploy", with why in [note]. */
+data class Linked(val ref: String, val title: String, val note: String?)
+
+/** Who signed a ticket off, when and why; [reviewed] where that followed an independent review. Each of [heads] is a pull request's address and the commit it stood at. */
+data class SignOff(val by: String, val at: String, val reviewed: Boolean, val reason: String?, val heads: List<Pair<String, String>>)
+
+/**
+ * A command that was run as proof on a ticket. [code] is how it ended, 0 for well; [took] is in seconds. [tail] is
+ * the end of what it wrote, [cut] where more of it was kept; [proves] is the item it shows to be done.
+ */
+data class ProofRun(val id: String, val command: String, val code: Int, val folder: String, val by: String, val at: String, val took: Long, val proves: String?, val note: String?, val tail: String, val cut: Boolean, val picture: Boolean) {
+    val lasted: String get() = if (took < 60) "$took s" else "${(took + 30) / 60} min"
+}
 
 /** Another ticket named on a ticket. */
 data class TicketLink(val id: String, val title: String, val status: String)

@@ -76,6 +76,7 @@ import io.github.turkeyman.headcount.core.othersWork
 import io.github.turkeyman.headcount.core.statusChoices
 import io.github.turkeyman.headcount.core.ticketForm
 import io.github.turkeyman.headcount.core.model.TicketItem
+import io.github.turkeyman.headcount.core.model.ProofRun
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.Article
 import io.github.turkeyman.headcount.core.model.Decision
@@ -528,6 +529,9 @@ private fun TicketView(company: Company, id: String, workspace: Workspace, open:
     // What is being chosen in a sheet over the ticket: its status, or what to do with one of its items.
     var choosing by remember(id) { mutableStateOf(false) }
     var chosen by remember(id) { mutableStateOf<TicketItem?>(null) }
+    // The run whose picture is being looked at.
+    var looking by remember(id) { mutableStateOf<String?>(null) }
+    val web = androidx.compose.ui.platform.LocalUriHandler.current
     val fill: (suspend () -> io.github.turkeyman.headcount.core.settings.Field.Form) -> Unit = { make -> workspace.fill(scope, "$id cannot be changed now", make) }
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -559,6 +563,21 @@ private fun TicketView(company: Company, id: String, workspace: Workspace, open:
             if (t.project.isNotEmpty() || ticket.tags.isNotEmpty()) Fact("Project") { T(t.project + ticket.tags.joinToString("") { "  #$it" }, style = Hc.type.small, color = c.ink2) }
 
             if (ticket.dependsOn.isNotEmpty()) Fact("Depends on") { for (other in ticket.dependsOn) RefChip(other, large = true) { open(Address.ticket(other)) } }
+            ticket.kind?.let { Fact("Kind") { T(it, style = Hc.type.small, color = c.ink2) } }
+            ticket.due?.let { due -> Fact("Due") { val late = ticket.late(java.time.LocalDate.now().toString()); T(due + if (late) " · late" else "", style = Hc.type.small, color = if (late) c.failed else c.ink2) } }
+            ticket.milestone?.let { Fact("Milestone") { T(it, style = Hc.type.small, color = c.ink2) } }
+            ticket.issue?.let { (address, name) -> Fact("Issue") { RefChip(name, large = true) { web.openUri(address) } } }
+            for (folder in ticket.folders) Fact("Folder") { T(folder, style = Hc.type.mono, color = c.ink2) }
+            ticket.label?.let { Fact("Label") { T(it, style = Hc.type.small, color = c.ink2) } }
+            if (ticket.created.isNotEmpty()) Fact("Created") { T(ticket.created + if (ticket.updated.isEmpty()) "" else " · changed ${ticket.updated}", style = Hc.type.small, color = c.ink2) }
+        }
+        // What it has cost, with the whole of it under the sum: what was counted, and what no program told.
+        ticket.spend?.let { spend ->
+            Callout(Tone.None) {
+                T("SPENT", style = Hc.type.heading, color = c.ink3)
+                T(spend.says, style = Hc.type.strong)
+                T(spend.more, style = Hc.type.tiny, color = c.ink3, lines = 8)
+            }
         }
 
         // Then sections; history last and folded.
@@ -592,7 +611,8 @@ private fun TicketView(company: Company, id: String, workspace: Workspace, open:
             if (ticket.mayCode) Button("Add a branch or pull request", Modifier.fillMaxWidth()) { fill { codeForm(company, id) } }
         }
         // The tickets it is tied to, each with its title and status, so the chain can be followed without opening them.
-        if (ticket.parent != null || ticket.subs.isNotEmpty()) Section("Tickets", startOpen = true, note = (ticket.subs.size + if (ticket.parent != null) 1 else 0).toString()) {
+        val tied = ticket.subs.size + ticket.links.size + listOfNotNull(ticket.parent, ticket.from).size
+        if (tied > 0) Section("Tied to", startOpen = true, note = tied.toString()) {
             val row: @Composable (String, TicketLink) -> Unit = { what, one ->
                 Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap { open(Address.ticket(one.id)) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     T(what, Modifier.width(56.dp), Hc.type.tiny, c.ink3)
@@ -603,6 +623,15 @@ private fun TicketView(company: Company, id: String, workspace: Workspace, open:
             }
             ticket.parent?.let { row("Part of", it) }
             for (sub in ticket.subs) row("Holds", sub)
+            ticket.from?.let { row("Found in", it) }
+            for (link in ticket.links) {
+                val address = Address.ofRef(link.ref)
+                Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).then(if (address == null) Modifier else Modifier.tap { open(address) }), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    T("Linked", Modifier.width(56.dp), Hc.type.tiny, c.ink3)
+                    T(if (link.ref.startsWith("kb:")) "Article" else link.ref, style = Hc.type.mono.copy(fontWeight = FontWeight.Bold), color = if (address == null) c.ink3 else c.accent)
+                    T(link.title.ifEmpty { link.note.orEmpty() }, Modifier.weight(1f), Hc.type.small, lines = 2)
+                }
+            }
         }
         ticket.review?.let { review ->
             Section("Review", startOpen = review.verdict != "approved", note = "round ${review.round}") {
@@ -614,6 +643,24 @@ private fun TicketView(company: Company, id: String, workspace: Workspace, open:
                 Markdown(review.note, open)
                 for (finding in review.findings) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { T("•", color = c.failed); RefText(finding, open, Modifier.weight(1f), Hc.type.small) }
                 if (review.criteria.isNotEmpty()) { T("EVERY ROUND CHECKS", Modifier.padding(top = 4.dp), Hc.type.heading, c.ink3); for (criterion in review.criteria) T(criterion, style = Hc.type.small, color = c.ink2, lines = 6) }
+            }
+        }
+        // What was run to prove it: how each run ended, and one step away the end of what it wrote, all that was kept of it, and the picture taken.
+        if (ticket.runs.isNotEmpty()) Section("Proof", startOpen = false, note = ticket.runs.count { it.code != 0 }.let { failed -> "${ticket.runs.size}" + if (failed > 0) " · $failed failed" else "" }) {
+            for (run in ticket.runs) ProofRow(company, run) { looking = run.id }
+        }
+        ticket.signedOff?.let { signed ->
+            Section("Signed off", startOpen = false, note = if (signed.reviewed) "after review" else "without review") {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    T(if (signed.reviewed) "Approved in an independent review, by" else "Without an independent review, by", Modifier.weight(1f, fill = false), Hc.type.small, lines = 2)
+                    RefChip("@${signed.by}") { open(Address.chatWith(signed.by)) }
+                    T(signed.at, style = Hc.type.small, color = c.ink3)
+                }
+                signed.reason?.let { Markdown(it, open) }
+                for ((pull, head) in signed.heads) Row(Modifier.heightIn(min = Dim.touch), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RefChip(pull.removePrefix("https://github.com/").replace("/pull/", "#"), large = true) { web.openUri(pull) }
+                    T("at " + head.take(10), style = Hc.type.mono, color = c.ink2)
+                }
             }
         }
         ticket.result?.let { Section("Result", startOpen = true) { Markdown(it, open) } }
@@ -638,6 +685,7 @@ private fun TicketView(company: Company, id: String, workspace: Workspace, open:
             }
         }
     }
+    looking?.let { run -> ImageViewer(listOf(Viewed(run, "What it looked like")), run, company::proofPicture) { looking = null } }
     chosen?.let { item ->
         Sheet("An item of ${t.id}", { chosen = null }) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -647,6 +695,38 @@ private fun TicketView(company: Company, id: String, workspace: Workspace, open:
             }
         }
     }
+    }
+}
+
+/** A run kept as proof: what was run and how it ended. A tap unfolds who ran it and where, the end of what it wrote, and the ways to the rest. */
+@Composable
+private fun ProofRow(company: Company, run: ProofRun, onPicture: () -> Unit) {
+    val c = Hc.colors
+    val scope = rememberCoroutineScope()
+    var isOpen by rememberSaveable(run.id) { mutableStateOf(false) }
+    // All of the log that was kept, once it was asked for; and why it could not be read.
+    var whole by remember(run.id) { mutableStateOf<String?>(null) }
+    var failed by remember(run.id) { mutableStateOf(false) }
+    Column {
+        Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap(label = if (isOpen) "Fold" else "Unfold") { isOpen = !isOpen }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill(if (run.code == 0) "passed" else "exit ${run.code}", if (run.code == 0) Tone.Working else Tone.Failed)
+            T(run.command, Modifier.weight(1f), Hc.type.mono)
+            T(run.at, style = Hc.type.tiny, color = c.ink3)
+        }
+        run.proves?.let { T("Shows: $it", style = Hc.type.small, color = c.ink2, lines = 3) }
+        if (isOpen) Column(Modifier.padding(top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            T("@${run.by} ran this in ${run.folder}. It took ${run.lasted}.", style = Hc.type.small, color = c.ink2, lines = 4)
+            run.note?.let { T(it, lines = 6) }
+            if (run.cut && whole == null) Button(if (failed) "The log could not be read. Try again" else "Show all of the log that was kept", Modifier.fillMaxWidth()) {
+                scope.launch {
+                    try { whole = company.proofLog(run.id); failed = false } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { failed = true }
+                }
+            }
+            Box(Modifier.fillMaxWidth().background(c.panel, Shape).horizontalScroll(rememberScrollState()).padding(8.dp)) {
+                T((whole ?: run.tail).ifEmpty { "It wrote nothing." }, style = Hc.type.mono, color = c.ink2, lines = Int.MAX_VALUE)
+            }
+            if (run.picture) Button("Look at the picture taken", Modifier.fillMaxWidth(), onTap = onPicture)
+        }
     }
 }
 
