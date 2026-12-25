@@ -234,45 +234,12 @@ private fun FormField(form: Field.Form, startOpen: Boolean, onChanged: () -> Uni
     val scope = rememberCoroutineScope()
     var isOpen by remember(form.label) { mutableStateOf(startOpen) }
     val doing = remember { Doing() }
-    val values = remember(form.label) {
-        mutableStateMapOf<String, String>().apply {
-            for (input in form.inputs) put(input.key, when (input) { is Input.Text -> input.value; is Input.Choice -> input.value; is Input.Toggle -> input.value.toString() })
-        }
-    }
+    val values = remember(form.label) { startOf(form) }
     if (!isOpen) { Button(form.label, Modifier.fillMaxWidth()) { isOpen = true }; return }
     Column(Modifier.fillMaxWidth().background(c.panel, Shape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         T(form.label, Modifier.semantics { heading() }, Hc.type.strong)
         if (form.about.isNotEmpty()) T(form.about, style = Hc.type.small, color = c.ink2, lines = 4)
-        for (input in form.inputs) when (input) {
-            is Input.Text -> {
-                io.github.turkeyman.headcount.ui.Field(values[input.key].orEmpty(), { values[input.key] = it }, input.label, lines = if (input.long) 6 else 1,
-                    keyboard = if (input.secret) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
-                    visual = if (input.secret) PasswordVisualTransformation() else VisualTransformation.None)
-                if (input.help.isNotEmpty()) T(input.help, style = Hc.type.tiny, color = c.ink3, lines = 6)
-            }
-            is Input.Choice -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                T(input.label.uppercase(), style = Hc.type.heading, color = c.ink3)
-                for ((value, words) in input.options) {
-                    val on = values[input.key] == value
-                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).background(if (on) c.selected else c.raised, Shape).border(Dim.line, c.line, Shape).tap { values[input.key] = value }.padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        T(words, Modifier.weight(1f), color = if (on) c.selectedInk else c.ink, lines = 2)
-                        if (on) Icon("check", c.selectedInk, size = 18.dp)
-                    }
-                }
-                if (input.help.isNotEmpty()) T(input.help, style = Hc.type.tiny, color = c.ink3, lines = 6)
-            }
-            is Input.Toggle -> {
-                val on = values[input.key] == "true"
-                Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap { values[input.key] = (!on).toString() }, verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(22.dp).border(Dim.line, c.lineStrong, Shape).background(if (on) c.selected else c.raised, Shape), contentAlignment = Alignment.Center) { if (on) Icon("check", c.selectedInk, size = 16.dp) }
-                    Column(Modifier.padding(start = 12.dp)) {
-                        T(input.label, lines = 2)
-                        if (input.help.isNotEmpty()) T(input.help, style = Hc.type.tiny, color = c.ink3, lines = 6)
-                    }
-                }
-            }
-        }
+        FormBody(form, values)
         doing.refused?.let { Callout(Tone.Failed) { T(it, lines = 6) } }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!startOpen) Button("Cancel", Modifier.weight(1f), enabled = !doing.busy) { isOpen = false; doing.refused = null }
@@ -292,6 +259,69 @@ private fun FormField(form: Field.Form, startOpen: Boolean, onChanged: () -> Uni
     }
 }
 
+/** What a form begins with: each input's own value, by its key. */
+internal fun startOf(form: Field.Form) = mutableStateMapOf<String, String>().apply { for (input in form.all) put(input.key, input.start) }
+
+/** The inputs of a form, then what it keeps folded, each fold behind a line that opens it. */
+@Composable
+internal fun FormBody(form: Field.Form, values: MutableMap<String, String>) {
+    val c = Hc.colors
+    FormInputs(form.inputs, values)
+    for (fold in form.folds) {
+        var isOpen by remember(form, fold.title) { mutableStateOf(false) }
+        Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap(label = if (isOpen) "Fold" else "Unfold") { isOpen = !isOpen }, verticalAlignment = Alignment.CenterVertically) {
+            T(fold.title.uppercase(), Modifier.weight(1f).semantics { heading() }, Hc.type.heading, c.ink2)
+            Icon(if (isOpen) "down" else "forward", c.ink3, size = 18.dp)
+        }
+        if (isOpen) FormInputs(fold.inputs, values)
+    }
+}
+
+/** The most choices that are all shown at once. */
+private const val MOST_CHOICES = 4
+
+@Composable
+private fun FormInputs(inputs: List<Input>, values: MutableMap<String, String>) {
+    val c = Hc.colors
+    for (input in inputs) when (input) {
+        is Input.Text -> {
+            io.github.turkeyman.headcount.ui.Field(values[input.key].orEmpty(), { values[input.key] = if (input.max > 0) it.take(input.max) else it }, input.label, lines = if (input.long) 6 else 1,
+                keyboard = if (input.secret) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
+                visual = if (input.secret) PasswordVisualTransformation() else VisualTransformation.None)
+            if (input.help.isNotEmpty()) T(input.help, style = Hc.type.tiny, color = c.ink3, lines = 6)
+        }
+        is Input.Choice -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            T(input.label.uppercase(), style = Hc.type.heading, color = c.ink3)
+            // A long list would push the rest of the form off the screen, so it shows only what is chosen until it is tapped.
+            val long = input.options.size > MOST_CHOICES
+            var isOpen by remember(input) { mutableStateOf(false) }
+            if (long && !isOpen) Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).background(c.raised, Shape).border(Dim.line, c.lineStrong, Shape).tap(label = "Choose") { isOpen = true }.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                T(input.options.firstOrNull { it.first == values[input.key] }?.second ?: values[input.key].orEmpty(), Modifier.weight(1f), lines = 2)
+                Icon("down", c.ink3, size = 18.dp)
+            }
+            else for ((value, words) in input.options) {
+                val on = values[input.key] == value
+                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).background(if (on) c.selected else c.raised, Shape).border(Dim.line, c.line, Shape).tap { values[input.key] = value; isOpen = false }.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    T(words, Modifier.weight(1f), color = if (on) c.selectedInk else c.ink, lines = 2)
+                    if (on) Icon("check", c.selectedInk, size = 18.dp)
+                }
+            }
+            if (input.help.isNotEmpty()) T(input.help, style = Hc.type.tiny, color = c.ink3, lines = 6)
+        }
+        is Input.Toggle -> {
+            val on = values[input.key] == "true"
+            Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap { values[input.key] = (!on).toString() }, verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(22.dp).border(Dim.line, c.lineStrong, Shape).background(if (on) c.selected else c.raised, Shape), contentAlignment = Alignment.Center) { if (on) Icon("check", c.selectedInk, size = 16.dp) }
+                Column(Modifier.padding(start = 12.dp)) {
+                    T(input.label, lines = 2)
+                    if (input.help.isNotEmpty()) T(input.help, style = Hc.type.tiny, color = c.ink3, lines = 6)
+                }
+            }
+        }
+    }
+}
 /** The pages there are, by whose they are, for the settings sheet. */
 @Composable
 fun SettingsIndex(pages: List<SettingsPage>, onOpen: (SettingsPage) -> Unit) {

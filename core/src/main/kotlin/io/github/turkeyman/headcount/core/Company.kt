@@ -81,6 +81,10 @@ interface Company {
     suspend fun cancelQueued(handle: String)
 
     suspend fun ticket(id: String): TicketDetail?
+
+    /** Making and changing tickets, for the forms in Tickets.kt. */
+    val ticketWork: TicketWork
+
     suspend fun article(slug: String): Article?
 
     /** Says [text] in a conversation, with any [pictures]. A first message to a person opens their chat. */

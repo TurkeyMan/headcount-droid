@@ -174,7 +174,19 @@ data class TicketSummary(val id: String, val title: String, val status: String, 
 
 enum class ItemKind(val words: String) { Scope("Scope"), Risk("Risks"), Consideration("Considerations"), Check("Checklist") }
 enum class ItemState { Open, Done, Struck }
-data class TicketItem(val kind: ItemKind, val text: String, val state: ItemState = ItemState.Open, val outcome: String? = null)
+/** [id] names the item to the company, for changing it. */
+data class TicketItem(val kind: ItemKind, val text: String, val state: ItemState = ItemState.Open, val outcome: String? = null, val id: String = "")
+
+/**
+ * A place the code of a ticket is in: a pull request, a branch of a repository, or a folder on the server.
+ * [id] and [version] name it to the company; a change is refused where someone else changed it since it was read.
+ */
+data class CodeRef(val id: String, val version: Int, val repo: String? = null, val folder: String? = null, val branch: String? = null, val base: String? = null, val pull: String? = null, val title: String? = null) {
+    /** What it is, in a line: its title, else where it is. */
+    val words: String get() = title ?: listOfNotNull(pull?.let { PULL_PATH.find(it)?.let { m -> "#" + m.groupValues[1] } } ?: (repo?.replace(Regex("^https://(github\\.com/)?"), "") ?: folder),
+        branch?.removePrefix("refs/heads/")).joinToString(" · ")
+}
+private val PULL_PATH = Regex("/pull/(\\d+)")
 data class LogEntry(val at: String, val who: String, val text: String)
 
 /** One part of the prompt an agent is given, under one of its headings. [note] says how long it is. */
@@ -221,6 +233,9 @@ data class TicketDetail(
     val subs: List<TicketLink> = emptyList(),
     /** The review round under way or last finished; null where none has been asked for. */
     val review: ReviewRound? = null,
+    /** Where its code is, and whether the reader may say so. */
+    val code: List<CodeRef> = emptyList(),
+    val mayCode: Boolean = false,
 )
 
 /** Another ticket named on a ticket. */

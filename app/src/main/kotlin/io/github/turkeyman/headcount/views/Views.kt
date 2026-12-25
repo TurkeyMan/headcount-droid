@@ -68,6 +68,14 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.codeForm
+import io.github.turkeyman.headcount.core.finishForm
+import io.github.turkeyman.headcount.core.itemForm
+import io.github.turkeyman.headcount.core.moveTicket
+import io.github.turkeyman.headcount.core.othersWork
+import io.github.turkeyman.headcount.core.statusChoices
+import io.github.turkeyman.headcount.core.ticketForm
+import io.github.turkeyman.headcount.core.model.TicketItem
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.Article
 import io.github.turkeyman.headcount.core.model.Decision
@@ -126,9 +134,10 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
             IconButton("back", "Back") { workspace.back() }
             Column(Modifier.weight(1f)) {
                 // A decision that has been answered is no longer in the company's picture; its view says so rather than "not found".
-                val answered = described.kind == null && address.kind == Address.Kind.Decision
+                // So is a ticket the company no longer lists, such as one that is done.
+                val answered = described.kind == null && (address.kind == Address.Kind.Decision || address.kind == Address.Kind.Ticket)
                 T(if (answered) address.id else if (described.kind == Address.Kind.Chat) described.title else described.short, Modifier.semantics { heading() }, Hc.type.strong)
-                (if (answered) "Answered" else described.subtitle)?.let { T(it, style = Hc.type.tiny, color = c.ink3) }
+                (if (!answered) described.subtitle else if (address.kind == Address.Kind.Decision) "Answered" else null)?.let { T(it, style = Hc.type.tiny, color = c.ink3) }
             }
             IconButton("search", "Find in this view") { find = if (find == null) Find() else null }
             // The open views, with how many there are: the way to the others without going through the navigator.
@@ -143,9 +152,10 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
         find?.let { FindBar(it) { find = null } }
         CompositionLocalProvider(LocalFind provides find) {
             Box(Modifier.weight(1f)) {
-                when (described.kind) {
+                // A ticket just made is not in the company's picture until that is next read, and is shown all the same.
+                when (described.kind ?: address.kind.takeIf { it == Address.Kind.Ticket }) {
                     Address.Kind.Chat -> ChatView(company, now, address, described.person, workspace, open)
-                    Address.Kind.Ticket -> TicketView(company, address.id, open)
+                    Address.Kind.Ticket -> TicketView(company, address.id, workspace, open)
                     Address.Kind.Decision -> now.decisions.firstOrNull { it.id == address.id }?.let { DecisionView(company, now, it, open) }
                     Address.Kind.Article -> ArticleView(company, address.id, open)
                     Address.Kind.Pull -> PullView(now, address.id, open)
@@ -506,20 +516,34 @@ private fun Fact(name: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun TicketView(company: Company, id: String, open: (Address) -> Unit) {
+private fun TicketView(company: Company, id: String, workspace: Workspace, open: (Address) -> Unit) {
     val c = Hc.colors
-    val loaded by produceState<TicketDetail?>(null, id) { value = company.ticket(id) }
+    val scope = rememberCoroutineScope()
+    // The ticket is read again after anything of it is changed, here or in a form.
+    var round by remember(id) { mutableStateOf(0) }
+    val loaded by produceState<TicketDetail?>(null, id, round, workspace.changes) { value = company.ticket(id) }
     val ticket = loaded ?: return
     val t = ticket.summary
+    val others = ticket.othersWork(company.me.handle)
+    // What is being chosen in a sheet over the ticket: its status, or what to do with one of its items.
+    var choosing by remember(id) { mutableStateOf(false) }
+    var chosen by remember(id) { mutableStateOf<TicketItem?>(null) }
+    val fill: (suspend () -> io.github.turkeyman.headcount.core.settings.Field.Form) -> Unit = { make -> workspace.fill(scope, "$id cannot be changed now", make) }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // What is true now.
+        // What is true now. The status is changed where it stands; everything else in a form that has all of it.
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             T(t.id, style = Hc.type.mono.copy(fontWeight = FontWeight.Bold), color = c.ink2)
-            Pill(t.status, statusTone(t.status))
+            Row(Modifier.heightIn(min = Dim.touch).tap(label = "Change the status") { choosing = true }.semantics { contentDescription = "Status: ${t.status}" }, verticalAlignment = Alignment.CenterVertically) {
+                Pill(t.status, statusTone(t.status))
+                Icon("down", c.ink3, size = 18.dp)
+            }
             if (ticket.priority != "normal") Pill(ticket.priority + " priority")
+            Spacer(Modifier.weight(1f))
+            Button("Change…") { fill { ticketForm(company, id) } }
         }
         T(t.title, style = Hc.type.large, lines = 4)
-        Callout(Tone.None) {
+        if (t.now.isNotEmpty()) Callout(Tone.None) {
             T("NOW", style = Hc.type.heading, color = c.ink3)
             RefText(t.now, open)
         }
@@ -532,19 +556,19 @@ private fun TicketView(company: Company, id: String, open: (Address) -> Unit) {
         Column {
             Fact("Assignee") { t.assignee?.let { RefChip("@$it", large = true) { open(Address.chatWith(it)) } } ?: T("Nobody", color = c.ink3) }
             ticket.owner?.let { owner -> Fact("Owner") { RefChip("@$owner", large = true) { open(Address.chatWith(owner)) } } }
-            Fact("Project") { T(t.project + ticket.tags.joinToString("") { "  #$it" }, style = Hc.type.small, color = c.ink2) }
-            if (ticket.prs.isNotEmpty()) Fact("Pull requests") { for (pr in ticket.prs) RefChip("#$pr", large = true) { open(Address.pull(pr)) } }
+            if (t.project.isNotEmpty() || ticket.tags.isNotEmpty()) Fact("Project") { T(t.project + ticket.tags.joinToString("") { "  #$it" }, style = Hc.type.small, color = c.ink2) }
+
             if (ticket.dependsOn.isNotEmpty()) Fact("Depends on") { for (other in ticket.dependsOn) RefChip(other, large = true) { open(Address.ticket(other)) } }
         }
 
         // Then sections; history last and folded.
-        Section("Brief", startOpen = true) { Markdown(ticket.brief, open) }
+        if (ticket.brief.isNotBlank()) Section("Brief", startOpen = true) { Markdown(ticket.brief, open) }
         for (kind in ItemKind.entries) {
             val items = ticket.items.filter { it.kind == kind }
             if (items.isEmpty()) continue
             val live = items.filter { it.state != ItemState.Struck }
             Section(kind.words, startOpen = kind == ItemKind.Check, note = "${live.count { it.state == ItemState.Done }}/${live.size}") {
-                for (item in items) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (item in items) Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).tap(label = "Settle or change this") { chosen = item }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(Modifier.padding(top = 2.dp).size(18.dp).border(Dim.line, c.lineStrong, Shape).background(if (item.state == ItemState.Done) c.selected else c.raised, Shape), contentAlignment = Alignment.Center) {
                         if (item.state == ItemState.Done) Icon("check", c.selectedInk, size = 14.dp)
                     }
@@ -555,6 +579,17 @@ private fun TicketView(company: Company, id: String, open: (Address) -> Unit) {
                     }
                 }
             }
+        }
+        Button("Add an item", Modifier.fillMaxWidth()) { fill { itemForm(company, id, null, others) } }
+        // Where its code is: a pull request opens, and each place can be changed by whoever may say where the code is.
+        if (ticket.code.isNotEmpty() || ticket.mayCode) Section("Code", startOpen = ticket.code.isNotEmpty(), note = if (ticket.code.isEmpty()) "none yet" else ticket.code.size.toString()) {
+            for (code in ticket.code) Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val pull = code.pull?.substringAfterLast('/')
+                if (pull != null) RefChip("#$pull", large = true) { open(Address.pull(pull)) } else Icon("file", c.ink3, size = 18.dp)
+                T(if (pull != null) code.title ?: code.branch?.removePrefix("refs/heads/").orEmpty() else code.words, Modifier.weight(1f), Hc.type.small, lines = 2)
+                if (ticket.mayCode) IconButton("more", "Change where the code is: ${code.words}") { fill { codeForm(company, id, code) } }
+            }
+            if (ticket.mayCode) Button("Add a branch or pull request", Modifier.fillMaxWidth()) { fill { codeForm(company, id) } }
         }
         // The tickets it is tied to, each with its title and status, so the chain can be followed without opening them.
         if (ticket.parent != null || ticket.subs.isNotEmpty()) Section("Tickets", startOpen = true, note = (ticket.subs.size + if (ticket.parent != null) 1 else 0).toString()) {
@@ -589,6 +624,29 @@ private fun TicketView(company: Company, id: String, open: (Address) -> Unit) {
             }
         }
         Spacer(Modifier.height(8.dp))
+    }
+    if (choosing) Sheet("Make ${t.id}", { choosing = false }) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Done asks for what came of it first.
+            for ((status, words) in statusChoices(t.status)) Button(words, Modifier.fillMaxWidth()) {
+                choosing = false
+                if (status == "done") fill { finishForm(company, id) } else scope.launch {
+                    moveTicket(company, id, status, t.status)?.let { workspace.refused = it }
+                    // Read again either way: a change whose answer was lost may have been made.
+                    round++
+                }
+            }
+        }
+    }
+    chosen?.let { item ->
+        Sheet("An item of ${t.id}", { chosen = null }) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                T(item.text, lines = 4)
+                val ways = listOf(ItemState.Open to "Open again…", ItemState.Done to "Done…", ItemState.Struck to "Strike it out…").filter { it.first != item.state } + (item.state to "Change it…")
+                for ((state, words) in ways) Button(words, Modifier.fillMaxWidth()) { chosen = null; fill { itemForm(company, id, item, others, state) } }
+            }
+        }
+    }
     }
 }
 

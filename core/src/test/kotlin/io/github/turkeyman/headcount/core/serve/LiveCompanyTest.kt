@@ -1,5 +1,16 @@
 package io.github.turkeyman.headcount.core.serve
 
+import io.github.turkeyman.headcount.core.codeForm
+import io.github.turkeyman.headcount.core.finishForm
+import io.github.turkeyman.headcount.core.itemForm
+import io.github.turkeyman.headcount.core.moveTicket
+import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.TicketWork
+import io.github.turkeyman.headcount.core.othersWork
+import io.github.turkeyman.headcount.core.statusChoices
+import io.github.turkeyman.headcount.core.ticketForm
+import io.github.turkeyman.headcount.core.model.ItemState
+import io.github.turkeyman.headcount.core.settings.Input
 import io.github.turkeyman.headcount.core.model.Memory
 import io.github.turkeyman.headcount.core.model.MemoryText
 import io.github.turkeyman.headcount.core.model.ModelOption
@@ -75,8 +86,8 @@ class LiveCompanyTest {
                     path == "/api/company/acme/conversation/C-5?around_id=40&before=8&after=8" -> ok("""{"id":"C-5","messages":[{"id":40,"author":"@ada","at":"2026-01-01T08:00:00Z","body":"early"}]}""")
                     path == "/api/company/acme/conversation/C-5" -> ok("""{"id":"C-5","messages":[{"id":90,"author":"@ada","at":"2026-01-01T11:50:00Z","body":"nearly"}]}""")
                     path == "/api/company/acme/ticket/T-3" -> ok("""{"ref":"T-3","title":"Build it","status":"in_progress","assignee":"@ada","owner":"@morgan","priority":"high","now":"Half done","tags":["web"],"project":"P:web",
-                        "brief":"## Problem\nIt is missing.\n\nBuild it.","result":null,"parent":{"ref":"T-1","title":"Epic","status":"in_progress"},"review":{"round":2,"reviewer":"@morgan","submitted_at":null,"criteria":[{"id":"clear-text","text":"Plain words"}],"result":{"verdict":"changes_requested","summary":"One thing","findings":[{"priority":"high","location":"a.kt:3","change":"Rename it"}]}},"items":[{"kind":"scope","text":"Sub","state":"open","outcome":null,"sub":{"ref":"T-4","title":"Part","status":"open"}},{"kind":"scope","text":"The thing","state":"done","outcome":"Built"},{"kind":"check","text":"Tests pass","state":"open","outcome":null}],
-                        "depends_on":[{"ref":"T-2"}],"code_refs":[{"pr_url":"https://github.com/o/r/pull/12"}],"log":{"total":1,"entries":[{"at":"2026-01-01T09:00:00Z","by":"@ada","body":"started"}]}}""")
+                        "brief":"## Problem\nIt is missing.\n\nBuild it.","result":null,"parent":{"ref":"T-1","title":"Epic","status":"in_progress"},"review":{"round":2,"reviewer":"@morgan","submitted_at":null,"criteria":[{"id":"clear-text","text":"Plain words"}],"result":{"verdict":"changes_requested","summary":"One thing","findings":[{"priority":"high","location":"a.kt:3","change":"Rename it"}]}},"items":[{"kind":"scope","text":"Sub","state":"open","outcome":null,"sub":{"ref":"T-4","title":"Part","status":"open"}},{"id":31,"kind":"scope","text":"The thing","state":"done","outcome":"Built"},{"id":32,"kind":"check","text":"Tests pass","state":"open","outcome":null}],"kind":"task","label":"build","due_at":"2026-02-01T00:00:00Z","can_edit_code_refs":true,"forge_issue":{"issue_url":"https://github.com/o/r/issues/5"},
+                        "depends_on":[{"ref":"T-2"}],"code_refs":[{"id":4,"version":2,"pr_url":"https://github.com/o/r/pull/12","branch":"refs/heads/build","title":null}],"log":{"total":1,"entries":[{"at":"2026-01-01T09:00:00Z","by":"@ada","body":"started"}]}}""")
                     path == "/api/company/acme/session/S-9/record?tail=300" -> ok("""{"total":9,"entries":[{"n":5,"kind":"text","role":"user","name":null,"text":"Go on"},{"n":6,"kind":"call","role":null,"name":"Bash","text":"{\"command\":\"npm test\"}"},{"n":7,"kind":"result","role":null,"name":"Bash","text":"ok"},{"n":8,"kind":"text","role":"assistant","name":null,"text":"Done"}],"live":{"omitted":2,"entries":[{"key":"k1","kind":"call","name":"Read","text":"a.kt","truncated":true}]}}""")
                     path == "/api/company/acme/session/S-9/notices?limit=50" -> ok("""{"more":true,"notices":[{"id":31,"kind":"notice","text":"T-3 was moved.","urgent":true,"state":"waiting","received_at":"2026-01-01T09:00:00Z"},{"id":30,"kind":"typed","from":"@manu","text":"Stop","state":"taken","entry":null,"live_key":null,"received_at":"2026-01-01T11:59:00Z"},{"id":29,"kind":"notice","text":"Old","state":"taken","entry":4,"received_at":"2026-01-01T11:59:00Z"}]}""")
                     path == "/api/company/acme/session/S-8/record?tail=300" -> ok("""{"total":1,"entries":[{"n":1,"kind":"text","role":"assistant","name":null,"text":"Earlier"}]}""")
@@ -98,7 +109,11 @@ class LiveCompanyTest {
                     path.startsWith("/api/company/acme/tool/") -> {
                         val tool = path.substringAfterLast('/')
                         posted += tool to request.body.readUtf8()
-                        ok(if (tool == "subscriptions") """{"ok":true,"result":[{"id":4,"target_type":"ticket","target":"T-3","project":null,"unassigned_only":0}]}""" else if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
+                        // Serve takes this one and answers that it is too busy, which invites another try.
+                        if (tool == "ticket_update" && "\"cancelled\"" in posted.last().second) return MockResponse().setResponseCode(503).setHeader("Retry-After", "0").setBody("""{"error":"Busy"}""")
+                        // Serve takes this one and its answer never arrives.
+                        if (tool == "ticket_update" && "\"blocked\"" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                        ok(if (tool == "ticket_create") """{"ok":true,"result":"T-9 created and assigned to @ada."}""" else if (tool == "item_set" && "\"reason\"" !in posted.last().second) """{"ok":false,"error":"Say why: @ada works on this."}""" else if (tool == "subscriptions") """{"ok":true,"result":[{"id":4,"target_type":"ticket","target":"T-3","project":null,"unassigned_only":0}]}""" else if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
                     }
                     else -> MockResponse().setResponseCode(404).setBody("""{"error":"Not found"}""")
                 }
@@ -212,6 +227,87 @@ class LiveCompanyTest {
             ticket.review!!.let { listOf(it.round, it.reviewer, it.verdict, it.note, it.findings, it.criteria) })
         assertEquals("1 Jan 09:00", ticket.log.single().at.let { if (it.length == 5) "1 Jan $it" else it })
         assertNull(company.ticket("T-99"))
+    }
+
+    @Test fun `a ticket is made and changed through forms that send only what was changed`() = runBlocking {
+        val company = open()
+        fun sent(tool: String) = posted.last { it.first == tool }.second
+
+        var made = ""
+        val fresh = ticketForm(company, null) { made = it }
+        assertEquals(listOf("New ticket", "Make the ticket"), listOf(fresh.label, fresh.submit))
+        assertEquals(listOf("Items", "More"), fresh.folds.map { it.title })
+        assertEquals("A ticket needs a title.", assertThrows(IllegalArgumentException::class.java) { runBlocking { fresh.run(fresh.all.associate { it.key to it.start }) } }.message)
+        fresh.run(fresh.all.associate { it.key to it.start } + mapOf("title" to "Ship it", "assignee" to "ada", "tags" to "#Web, phone web", "items:scope" to "One\n\n Two ", "items:check" to "It runs"))
+        assertEquals("T-9", made)
+        assertEquals("""{"title":"Ship it","assignee":"ada","tags":["web","phone"],"items":[{"kind":"scope","text":"One"},{"kind":"scope","text":"Two"},{"kind":"check","text":"It runs"}]}""", sent("ticket_create"))
+
+        val change = ticketForm(company, "T-3")
+        val began = change.all.associate { it.key to it.start }
+        assertEquals(listOf("Build it", "in_progress", "ada", "web", "morgan", "2026-02-01", "web", "https://github.com/o/r/issues/5"), listOf("title", "status", "assignee", "project", "owner", "due_at", "tags", "issue_url").map(began::getValue))
+        assertEquals("" to "Nobody", (change.inputs.first { it.key == "assignee" } as Input.Choice).options.first())
+        val before = posted.size
+        change.run(began)
+        assertEquals("nothing is sent where nothing was changed", before, posted.size)
+        assertEquals("Write the day it is due as 2026-12-31.", assertThrows(IllegalArgumentException::class.java) { runBlocking { change.run(began + ("due_at" to "soon")) } }.message)
+        change.run(began + mapOf("now" to "Nearly", "assignee" to "", "due_at" to ""))
+        assertEquals("""{"ticket":"T-3","now":"Nearly","assignee":"","due_at":""}""", sent("ticket_update"))
+
+        val finish = finishForm(company, "T-3")
+        finish.run(mapOf("result" to "Built and landed."))
+        assertEquals("""{"ticket":"T-3","status":"done","result":"Built and landed."}""", sent("ticket_update"))
+        assertEquals(listOf("backlog" to "Backlog", "open" to "Open", "blocked" to "Blocked", "review" to "In review", "done" to "Done…", "cancelled" to "Cancelled"), statusChoices("in progress"))
+    }
+
+    @Test fun `a change of status that is refused leaves the ticket as it was, and one whose answer is lost is not said to have failed`() = runBlocking {
+        val company = open()
+        posted.clear()
+        assertNull(moveTicket(company, "T-3", "review", "in progress"))
+        val lost = moveTicket(company, "T-3", "blocked", "in progress")!!
+        assertEquals("T-3 may have changed", lost.first)
+        assertTrue(lost.second, "may be blocked now or still in progress" in lost.second)
+        assertEquals("T-3 is still in progress" to "Busy", moveTicket(company, "T-3", "cancelled", "in progress"))
+        // Each was sent once: Serve has it, and it is not sent again unasked.
+        assertEquals(listOf("""{"ticket":"T-3","status":"review"}""", """{"ticket":"T-3","status":"blocked"}""", """{"ticket":"T-3","status":"cancelled"}"""), posted.filter { it.first == "ticket_update" }.map { it.second })
+        val refusing = object : Company by company { override val ticketWork = object : TicketWork by company.ticketWork { override suspend fun change(id: String, fields: Map<String, String>) = throw IllegalStateException("Open items remain.") } }
+        assertEquals("T-3 is still in progress" to "Open items remain.", moveTicket(refusing, "T-3", "done", "in progress"))
+    }
+
+    @Test fun `an item is added, settled and struck, and where the code is is said, changed and removed`() = runBlocking {
+        val company = open()
+        fun sent(tool: String) = posted.last { it.first == tool }.second
+        val ticket = company.ticket("T-3")!!
+        assertTrue(ticket.othersWork("manu"))
+        assertEquals(listOf("", "31", "32"), ticket.items.map { it.id })
+
+        val add = itemForm(company, "T-3", null, others = true)
+        assertEquals("Say why, for the one who works on this ticket.", assertThrows(IllegalArgumentException::class.java) { runBlocking { add.run(mapOf("kind" to "risk", "text" to "It may break")) } }.message)
+        add.run(mapOf("kind" to "risk", "text" to " It may break ", "reason" to "Seen in review"))
+        assertEquals("""{"on":"T-3","kind":"risk","text":"It may break","reason":"Seen in review"}""", sent("item_add"))
+
+        val check = ticket.items.last()
+        val settle = itemForm(company, "T-3", check, others = false, becomes = ItemState.Done)
+        assertEquals("done", settle.inputs.first { it.key == "state" }.start)
+        assertEquals("Say what shows that this check is met.", assertThrows(IllegalArgumentException::class.java) { runBlocking { settle.run(mapOf("state" to "done", "outcome" to "", "text" to check.text)) } }.message)
+        // What the company refuses is thrown with its own words.
+        assertEquals("Say why: @ada works on this.", assertThrows(ServeRefused::class.java) { runBlocking { settle.run(mapOf("state" to "done", "outcome" to "53 pass", "text" to check.text)) } }.message)
+        assertEquals("""{"item":32,"state":"done","outcome":"53 pass"}""", sent("item_set"))
+        val strike = itemForm(company, "T-3", check, others = true, becomes = ItemState.Struck)
+        assertEquals("Say why it was struck, so nobody takes it up again.", assertThrows(IllegalArgumentException::class.java) { runBlocking { strike.run(mapOf("state" to "struck", "outcome" to " ", "text" to check.text, "reason" to "x")) } }.message)
+        strike.run(mapOf("state" to "struck", "outcome" to "Not wanted", "text" to "Tests all pass", "reason" to "Dropped"))
+        assertEquals("""{"item":32,"state":"struck","outcome":"Not wanted","text":"Tests all pass","reason":"Dropped"}""", sent("item_set"))
+
+        val code = ticket.code.single()
+        assertEquals(listOf(true, "#12 · build"), listOf(ticket.mayCode, code.words))
+        val place = codeForm(company, "T-3", code)
+        place.run(place.all.associate { it.key to it.start } + mapOf("branch" to " ", "base_ref" to "master"))
+        assertEquals("""{"ticket":"T-3","reference":4,"version":2,"branch":null,"base_ref":"master"}""", sent("code_ref_update"))
+        place.other!!.run()
+        assertEquals("""{"ticket":"T-3","reference":4,"version":2}""", sent("code_ref_remove"))
+        val fresh = codeForm(company, "T-3")
+        assertNull(fresh.other)
+        fresh.run(fresh.all.associate { it.key to it.start } + ("pr_url" to "https://github.com/o/r/pull/14"))
+        assertEquals("""{"ticket":"T-3","pr_url":"https://github.com/o/r/pull/14"}""", sent("code_ref_add"))
     }
 
     @Test fun `those who have retired stand apart, and an agent is retired, brought back or deleted by name`() = runBlocking {

@@ -3,6 +3,9 @@
 package io.github.turkeyman.headcount.core.sample
 
 import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.TicketWork
+import io.github.turkeyman.headcount.core.tagsOf
+import io.github.turkeyman.headcount.core.model.CodeRef
 import io.github.turkeyman.headcount.core.model.Account
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.AgentState
@@ -146,7 +149,59 @@ class SampleCompany : Company {
 
     override suspend fun cancelQueued(handle: String) { queuedFor -= handle }
 
-    override suspend fun ticket(id: String): TicketDetail? = state.value.tickets.firstOrNull { it.id == id }?.let(::detailOf)
+    /** The tickets that were changed here, as they were left; the rest are made up when they are read. */
+    private val changed = mutableMapOf<String, TicketDetail>()
+    private var nextPart = 100
+
+    override suspend fun ticket(id: String): TicketDetail? = state.value.tickets.firstOrNull { it.id == id }?.let { changed[id]?.copy(summary = it) ?: detailOf(it) }
+
+    override val ticketWork = object : TicketWork {
+        private suspend fun held(id: String) = ticket(id) ?: throw IllegalArgumentException("There is no $id.")
+        private fun keep(detail: TicketDetail) {
+            changed[detail.summary.id] = detail
+            state.update { now -> now.copy(tickets = if (now.tickets.any { it.id == detail.summary.id }) now.tickets.map { if (it.id == detail.summary.id) detail.summary else it } else listOf(detail.summary) + now.tickets) }
+        }
+        private fun TicketDetail.with(fields: Map<String, String>) = copy(
+            summary = summary.copy(title = fields["title"] ?: summary.title, status = fields["status"]?.replace('_', ' ') ?: summary.status, now = fields["now"] ?: summary.now,
+                assignee = if ("assignee" in fields) fields["assignee"]?.ifEmpty { null } else summary.assignee, project = fields["project"]?.let { slug -> PROJECTS.firstOrNull { it.first == slug }?.second ?: slug } ?: summary.project),
+            priority = fields["priority"] ?: priority, owner = fields["owner"] ?: owner, tags = fields["tags"]?.let(::tagsOf) ?: tags, brief = fields["brief"] ?: brief, result = if ("result" in fields) fields["result"]?.ifEmpty { null } else result)
+
+        override suspend fun projects() = PROJECTS
+
+        override suspend fun read(id: String): Map<String, String> = held(id).let { t ->
+            mapOf("title" to t.summary.title, "now" to t.summary.now, "status" to t.summary.status.replace(' ', '_'), "assignee" to t.summary.assignee.orEmpty(), "priority" to t.priority,
+                "project" to (PROJECTS.firstOrNull { it.second == t.summary.project }?.first ?: t.summary.project), "brief" to t.brief, "result" to t.result.orEmpty(), "kind" to "task", "owner" to t.owner.orEmpty(),
+                "tags" to t.tags.joinToString(", "), "may_code" to "true")
+        }
+
+        override suspend fun create(fields: Map<String, String>, items: List<Pair<String, String>>): String {
+            val id = "T-" + (state.value.tickets.maxOf { it.id.removePrefix("T-").toInt() } + 1)
+            keep(TicketDetail(TicketSummary(id, "", "open", null, "", ""), "normal", me.handle, emptyList(), "", items.map { (kind, text) -> TicketItem(kindOf(kind), text, id = (nextPart++).toString()) }, emptyList(), emptyList(), null, null,
+                listOf(LogEntry("just now", me.handle, "Created."))).with(fields))
+            return id
+        }
+
+        override suspend fun change(id: String, fields: Map<String, String>) = keep(held(id).with(fields))
+
+        override suspend fun addItem(ticket: String, kind: String, text: String, reason: String) = held(ticket).let { keep(it.copy(items = it.items + TicketItem(kindOf(kind), text, id = (nextPart++).toString()))) }
+
+        override suspend fun setItem(ticket: String, item: String, changes: Map<String, String>) = held(ticket).let { t ->
+            keep(t.copy(items = t.items.map { one ->
+                if (one.id != item) one else one.copy(text = changes["text"] ?: one.text, outcome = if ("outcome" in changes) changes["outcome"]?.ifEmpty { null } else one.outcome,
+                    state = when (changes["state"]) { "done" -> ItemState.Done; "struck" -> ItemState.Struck; "open" -> ItemState.Open; else -> one.state })
+            }))
+        }
+
+        override suspend fun saveCode(ticket: String, code: CodeRef?, fields: Map<String, String?>) = held(ticket).let { t ->
+            fun CodeRef.with() = copy(version = version + 1, repo = if ("repo_url" in fields) fields["repo_url"] else repo, folder = if ("local_path" in fields) fields["local_path"] else folder,
+                branch = if ("branch" in fields) fields["branch"] else branch, base = if ("base_ref" in fields) fields["base_ref"] else base, pull = if ("pr_url" in fields) fields["pr_url"] else pull, title = if ("title" in fields) fields["title"] else title)
+            val made = (code ?: CodeRef((nextPart++).toString(), 0)).with()
+            if (made.pull == null && made.repo == null && made.folder == null) throw IllegalArgumentException("Give a pull request, a repository or a folder.")
+            keep(t.copy(code = if (code == null) t.code + made else t.code.map { if (it.id == code.id) made else it }))
+        }
+
+        override suspend fun removeCode(ticket: String, code: CodeRef) = held(ticket).let { t -> keep(t.copy(code = t.code.filter { it.id != code.id })) }
+    }
 
     override suspend fun article(slug: String): Article? = state.value.articles.firstOrNull { it.slug == slug }?.let {
         Article(it, listOf("## Summary", "A sample article. The real one is read from the company's knowledge base.",
@@ -364,10 +419,15 @@ private val CONVERSATIONS: Map<String, List<Message>> = mapOf(
     PEER to listOf(Message(20, "manu", "yesterday", "Could you send the new marks?"), Message(21, "design:alex", "09:10", "Our T-12 has the new marks. Ask @sam if one is missing.", afar = true)),
 )
 
+private val PROJECTS = listOf("web" to "Web", "server" to "Server")
+private fun kindOf(kind: String) = when (kind) { "risk" -> ItemKind.Risk; "consideration" -> ItemKind.Consideration; "check" -> ItemKind.Check; else -> ItemKind.Scope }
+
 /** A detail made the same way for every ticket; the few the sample talks about say more. */
 private fun detailOf(t: TicketSummary): TicketDetail {
     val known = t.now != "Sample ticket"
     return TicketDetail(
+        mayCode = true,
+        code = when (t.id) { "T-431" -> listOf("186"); "T-428" -> listOf("7", "9"); else -> emptyList() }.map { CodeRef(it, 1, pull = "https://github.com/northwind/headcount/pull/$it") },
         summary = t,
         priority = if (t.id in setOf("T-431", "T-428", "T-425")) "high" else "normal",
         owner = "morgan",
@@ -381,7 +441,7 @@ private fun detailOf(t: TicketSummary): TicketDetail {
             TicketItem(ItemKind.Risk, "Touches code another ticket is changing"),
             TicketItem(ItemKind.Check, "Full suite passes on the final head", if (t.status == "done") ItemState.Done else ItemState.Open),
             TicketItem(ItemKind.Check, "CI passes on the pull request", if (t.status == "done") ItemState.Done else ItemState.Open),
-        ),
+        ).mapIndexed { at, item -> item.copy(id = (at + 1).toString()) },
         prs = when (t.id) { "T-431" -> listOf("186"); "T-428" -> listOf("7", "9"); else -> emptyList() },
         dependsOn = when (t.id) { "T-431" -> listOf("T-425"); "T-433" -> listOf("T-428"); else -> emptyList() },
         waiting = when (t.id) {
