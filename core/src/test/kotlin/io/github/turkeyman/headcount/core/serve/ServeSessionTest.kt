@@ -75,6 +75,107 @@ class ServeSessionTest {
         server.enqueue(MockResponse().setResponseCode(404).setHeader("Content-Type", "application/json").setBody("""{"error":"Not found"}"""))
         assertEquals(404, runBlocking { session().call("/api/ticket/T-9") }.status)
     }
+    @Test fun `a bare name leads to the Serve it publishes, and an address with a scheme or a port is kept as typed`() = runBlocking {
+        val asked = mutableListOf<String>()
+        suspend fun find(typed: String, says: String?) = ServeAddress.find(typed) { origin -> asked += origin; says }
+        val there = "https://headcount.example.com:4780"
+        // The web client at the name says where its Serve is.
+        assertEquals(ServeAddress.Found(there, published = true, elsewhere = true), find("headcount.example.com", there))
+        assertEquals(ServeAddress.Found(there, published = true, elsewhere = true), find(" headcount.example.com/ ", "$there/"))
+        // Where it says nothing, the name itself is the Serve, and still one that may not turn out to be this device.
+        val itself = ServeAddress.Found("https://headcount.example.com", published = false, elsewhere = true)
+        assertEquals(itself, find("headcount.example.com", null))
+        assertEquals(List(3) { "https://headcount.example.com" }, asked)
+        // What is published is not believed where it is written as this device, leads into the clear, or is no address.
+        for (bad in listOf("http://localhost:4780", "https://localhost:4780", "https://LOCALHOST.:4780", "https://app.localhost:4780", "https://127.0.0.1:4780", "https://127.9.9.9:4780",
+            "https://[::1]:4780", "https://0.0.0.0:4780", "http://elsewhere.example:4780", "not an address", ""))
+            assertEquals(bad, itself, find("headcount.example.com", bad))
+        // An address typed with a scheme or a port says where to go: it is kept, the usual port included, and nothing is asked.
+        asked.clear()
+        for ((typed, kept) in listOf("https://headcount.example.com" to "https://headcount.example.com", "https://headcount.example.com:443" to "https://headcount.example.com",
+            "headcount.example.com:443" to "https://headcount.example.com", "headcount.example.com:4780" to there, "https://headcount.example.com:4780/" to there,
+            "localhost:4780" to "http://localhost:4780", "localhost" to "http://localhost", "127.0.0.1" to "http://127.0.0.1"))
+            assertEquals(typed, ServeAddress.Found(kept, published = false, elsewhere = false), find(typed, "https://other.example:1"))
+        assertTrue(asked.isEmpty())
+        // A name that fails to answer is still the Serve; a mistyped address is still refused.
+        assertEquals(itself, ServeAddress.find("headcount.example.com") { throw java.io.IOException("no answer") })
+        assertThrows(ServeAddress.Invalid::class.java) { runBlocking { find("http://headcount.example.com", null) } }
+        Unit
+    }
+
+    /** Resolves every name to one address, as a name on the network can be made to. */
+    private fun always(address: java.net.InetAddress) = object : okhttp3.Dns { override fun lookup(hostname: String) = listOf(address) }
+
+    @Test fun `a published address that resolves to this device is refused when it is connected to, and no sign-in is sent`() {
+        // The fixture stands for something listening on this device's loopback; the published name is made to resolve to it.
+        val port = server.port
+        val published = ServeAddress.Found("https://headcount.example.com:$port", published = true, elsewhere = true)
+        // So is a bare name that published nothing and is itself taken for the Serve: found through the real rule, as the app finds it.
+        val itself = runBlocking { ServeAddress.find("headcount.example.com") { null } }
+        assertEquals(ServeAddress.Found("https://headcount.example.com", published = false, elsewhere = true), itself)
+        val unanswered = runBlocking { ServeAddress.find("headcount.example.com") { throw java.io.IOException("no answer") } }
+        val unusable = runBlocking { ServeAddress.find("headcount.example.com") { "http://localhost:$port" } }
+        for (found in listOf(published, itself, unanswered, unusable)) for (here in listOf("127.0.0.1", "127.8.8.8", "::1", "0.0.0.0")) {
+            // The name is made to resolve to this device, where the fixture listens; a fallback is asked for on the fixture's port so a sent request would arrive.
+            val origin = if (found.published) found.origin else found.origin + ":$port"
+            val http = ServeAddress.elsewhere(OkHttpClient.Builder().dns(always(java.net.InetAddress.getByName(here))).build(), found)
+            val refused = assertThrows(ServeUnavailable::class.java) { runBlocking { ServeSession(origin, http, MemoryCredentialStore()).signIn("manu", "secret", true) } }
+            assertTrue("$found $here", refused.cause is java.net.UnknownHostException)
+        }
+        assertEquals(0, server.requestCount)
+        // The same address typed by the person is theirs to choose: it is reached as it is, this device included.
+        val typed = runBlocking { ServeAddress.find("localhost:$port") { "https://other.example:1" } }
+        assertEquals(ServeAddress.Found("http://localhost:$port", published = false, elsewhere = false), typed)
+        val plain = OkHttpClient()
+        assertTrue(ServeAddress.elsewhere(plain, typed) === plain)
+        server.enqueue(ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}"""))
+        runBlocking { ServeSession(typed.origin, ServeAddress.elsewhere(plain, typed), MemoryCredentialStore()).signIn("manu", "secret", false) }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun `a bare name is followed over https to the Serve it publishes, and the sign-in arrives there`() = runBlocking {
+        // Two https servers on an address of this machine that is not its loopback: the web client at the name, and the Serve.
+        val found: java.net.InetAddress? = java.net.NetworkInterface.getNetworkInterfaces().asSequence().filter { it.isUp && !it.isLoopback }.flatMap { it.inetAddresses.asSequence() }
+            .firstOrNull { it is java.net.Inet4Address && !ServeAddress.isThisDevice(it) && !it.isLinkLocalAddress }
+        org.junit.Assume.assumeTrue("needs a network address other than loopback", found != null)
+        val lan = found!!
+        val certificate = okhttp3.tls.HeldCertificate.Builder().addSubjectAlternativeName("headcount.example.com").build()
+        val trusted = okhttp3.tls.HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        val served = okhttp3.tls.HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val pages = MockWebServer().apply { useHttps(served.sslSocketFactory(), false); start(lan, 0) }
+        val serve = MockWebServer().apply { useHttps(served.sslSocketFactory(), false); start(lan, 0) }
+        try {
+            // The app's own client settings, with names resolved to the fixture and its certificate trusted.
+            val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).dns(always(lan)).sslSocketFactory(trusted.sslSocketFactory(), trusted.trustManager).build()
+            pages.enqueue(ok("""{"address":"https://headcount.example.com:${serve.port}"}"""))
+            serve.enqueue(ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}"""))
+            // The name is typed with the pages' port only because a test cannot take 443; what decides is asked of find's own rule below.
+            val located = ServeAddress.find("headcount.example.com") { ServeAddress.reader(http)("https://headcount.example.com:${pages.port}") }
+            assertEquals(ServeAddress.Found("https://headcount.example.com:${serve.port}", published = true, elsewhere = true), located)
+            val session = ServeSession(located.origin, ServeAddress.elsewhere(http, located), MemoryCredentialStore())
+            session.signIn("manu", "secret", remember = false)
+            assertTrue(session.signedIn)
+            assertEquals("/app/server.json", pages.takeRequest().path)
+            val login = serve.takeRequest()
+            assertEquals("/api/auth/login", login.path)
+            assertTrue(login.body.readUtf8().contains(""""login":"manu""""))
+        } finally { pages.shutdown(); serve.shutdown() }
+    }
+    @Test fun `what a name publishes is read without a credential or a redirect, and nothing is made of an answer that is not one`() = runBlocking {
+        val read = ServeAddress.reader(OkHttpClient())
+        server.enqueue(ok("""{"address":"https://headcount.example.com:4780"}"""))
+        assertEquals("https://headcount.example.com:4780", read(origin))
+        val request = server.takeRequest()
+        assertEquals("/app/server.json", request.path)
+        assertNull(request.getHeader("Authorization"))
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertNull(read(origin))
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "https://elsewhere.example/app/server.json"))
+        assertNull(read(origin))
+        server.enqueue(ok("""{"address":4780}"""))
+        assertNull(read(origin))
+        assertEquals(4, server.requestCount)
+    }
     @Test fun `a throttled sign-in says how long to wait`() {
         server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "30").setBody("""{"error":"Too many attempts"}"""))
         val failure = assertThrows(SignInFailed::class.java) { runBlocking { session().signIn("manu", "wrong", false) } }

@@ -115,7 +115,7 @@ fun ConnectScreen(model: AppModel) {
             // Where is Serve.
             else -> {
                 T("YOUR SERVE", style = Hc.type.heading, color = c.ink3)
-                Field(address, { address = it }, "Address", hint = "headcount.example.com:4780", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                Field(address, { address = it }, "Address", hint = "headcount.example.com", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
                 T("For a Serve on your computer, run adb reverse tcp:4780 tcp:4780 and enter localhost:4780.", style = Hc.type.small, color = c.ink2, lines = 3)
                 Button(if (model.busy) "Looking…" else "Continue", Modifier.fillMaxWidth(), primary = true, enabled = !model.busy && address.isNotBlank()) { scope.launch { model.findServe(address) } }
             }

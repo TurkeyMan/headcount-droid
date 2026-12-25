@@ -182,7 +182,7 @@ class ServeSession(
         try { (json.parseToJsonElement(reply.body) as JsonObject)["error"]!!.jsonPrimitive.content } catch (_: Exception) { "HTTP ${reply.status}" }
 }
 
-private suspend fun Call.await(): ServeReply = suspendCancellableCoroutine { continuation ->
+internal suspend fun Call.await(): ServeReply = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) { if (!continuation.isCancelled) continuation.resumeWithException(e) }
