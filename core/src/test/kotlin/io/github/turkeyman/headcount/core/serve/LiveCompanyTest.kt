@@ -47,6 +47,9 @@ import io.github.turkeyman.headcount.core.model.ProofRun
 import io.github.turkeyman.headcount.core.model.SignOff
 import io.github.turkeyman.headcount.core.settings.Input
 import io.github.turkeyman.headcount.core.model.Memory
+import io.github.turkeyman.headcount.core.settings.Field
+import io.github.turkeyman.headcount.core.memoryForm
+import io.github.turkeyman.headcount.core.model.MemoryOwner
 import io.github.turkeyman.headcount.core.model.MemoryText
 import io.github.turkeyman.headcount.core.model.ModelOption
 import io.github.turkeyman.headcount.core.model.PromptPart
@@ -93,6 +96,9 @@ class LiveCompanyTest {
     // A chat that is made while the app is in use: it is not there at first.
     @Volatile private var later = ""
     @Volatile private var noWeeks = false
+    // The role's memory as the company holds it now; null once it is deleted.
+    private val ROLE_NOTE = """{"key":"k2","value":"All of two","summary":"Two","updated_at":"2026-01-01T10:00:00Z","updated_by":"@morgan"}"""
+    @Volatile private var k2: String? = ROLE_NOTE
     // Whether the notices were marked as read, whether the answer to that is lost, and whether they cannot be listed.
     @Volatile private var marked = false
     @Volatile private var markLost = false
@@ -169,7 +175,9 @@ class LiveCompanyTest {
                         {"id":-1,"body":"Our T-3 is yours to look at.","created_at":"2025-12-31T08:00:00Z","read":1,"urgent":1,"type":"notice.broadcast","cross_company":1,"origin":{"type":"conversation","id":9}}]""").let { if (marked) it.replace("\"read\":0", "\"read\":1") else it })
                     path == "/api/company/acme/staff/morgan" -> ok("""{"handle":"morgan","dm":"C-5"}""")
                     path == "/api/company/acme/staff/ada" -> ok("""{"handle":"ada","dm":null,"system_prompt":"You are Ada.\n\n## Rules\n\nBe brief and kind.","context":{"personal":[{"key":"k1","summary":"One"}],"positions":[{"slug":"coder","title":"Coder","notes":[{"key":"k2","summary":"Two"}]}],"projects":[{"slug":"web","name":"Web","notes":[]}]},"effort":null,"resolved":{"account":"main","model":"claude-opus-5"},"sessions":[{"id":"S-9","status":"running","turns":4,"cost_usd":1.5,"ticket":"T-3","model":"gpt-sol","created_at":"2026-01-01T10:00:00Z","switching":{"pending":{"model":"gpt-sol","account":"other"},"handover":null}},{"id":"S-8","status":"done","turns":2,"ticket":null,"imported":true}],"active":{"session":"S-9","account":"spare","model":"gpt-sol","effort":{"value":"high","levels":["low","high"],"default_effort":"low","override":"high"}}}""")
-                    path == "/api/company/acme/memory?scope=coder&key=k2" -> ok("""{"key":"k2","value":"All of two","summary":"Two","updated_at":"2026-01-01T10:00:00Z","updated_by":"@morgan"}""")
+                    path == "/api/company/acme/memory?scope=coder&key=k2" -> ok(k2 ?: return MockResponse().setResponseCode(404).setBody("""{"error":"No memory k2."}"""))
+                    path == "/api/company/acme/memory?scope=coder" -> ok("""{"entries":[${if (k2 == null) "" else """{"key":"k2","summary":"Two"}"""}]}""")
+                    path == "/api/company/acme/memory?scope=P%3Aweb" -> ok("""{"entries":[{"key":"taken","summary":"Here already"}]}""")
                     path == "/api/company/acme/accounts" -> ok("""{"accounts":[{"name":"main","usage":{"models":[{"id":"claude-opus-5","default_effort":"high"}]}}]}""")
                     path == "/api/company/acme/model-options" -> ok("""{"models":[{"id":"claude-opus-5","name":"Opus 5","provider":"claude","accounts":["main"],"effort_by_account":{"main":["low","high"]}},{"id":"gpt-sol","name":"gpt-sol","provider":"codex","accounts":["spare","other"],"uses":3},{"id":"gpt-sol-mini","name":"gpt-sol-mini","provider":"codex","accounts":["spare"]}]}""")
                     path == "/api/company/acme/conversation/C-6" -> ok("""{"id":"C-6","cross_company":true,"delivery":"queued","messages":[{"id":95,"author":"@design:alex","at":"2026-01-01T11:50:00Z","body":"Our T-3"}]}""")
@@ -222,6 +230,13 @@ class LiveCompanyTest {
                         if (tool == "ticket_update" && "\"cancelled\"" in posted.last().second) return MockResponse().setResponseCode(503).setHeader("Retry-After", "0").setBody("""{"error":"Busy"}""")
                         // Serve takes this one and its answer never arrives.
                         if (tool == "ticket_update" && "\"blocked\"" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                        // Serve refuses to write this memory down, and takes another in without its answer ever arriving.
+                        if (tool == "context_set" && "\"locked\"" in posted.last().second) return ok("""{"ok":false,"error":"Only a manager may change a role's memories."}""")
+                        // Serve finds this memory changed since it was read, as somebody writes it at that moment. It says so
+                        // as a conflict; an older one said it in an answer that was otherwise in order.
+                        if (tool == "context_set" && "\"raced\"" in posted.last().second) { k2 = ROLE_NOTE.replace("10:00:00Z", "12:00:00Z").replace("@morgan", "@riley"); return MockResponse().setResponseCode(409).setBody("""{"error":"The memory changed since it was read.","code":"VERSION_CHANGED"}""") }
+                        if (tool == "context_set" && "\"clashed\"" in posted.last().second) { k2 = ROLE_NOTE.replace("10:00:00Z", "13:00:00Z").replace("@morgan", "@quinn"); return ok("""{"ok":false,"error":"The memory changed since it was read.","code":"VERSION_CHANGED"}""") }
+                        if (tool.startsWith("context_") && "\"lost\"" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
                         // Serve takes this message in and its answer never arrives.
                         if (tool == "conv_post" && "never answered" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
                         ok(if (tool == "worker_spawn") """{"ok":true,"result":{"worker":"@w1","session":"S-12"}}""" else if (tool == "ticket_create") """{"ok":true,"result":"T-9 created and assigned to @ada."}""" else if (tool == "conv_open" && "\"title\"" in posted.last().second) """{"ok":true,"result":"Opened C-12 with @ada, @morgan."}""" else if (tool == "item_set" && "\"reason\"" !in posted.last().second) """{"ok":false,"error":"Say why: @ada works on this."}""" else if (tool == "subscriptions") """{"ok":true,"result":[{"id":4,"target_type":"ticket","target":"T-3","project":null,"unassigned_only":0}]}""" else if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
@@ -1038,12 +1053,105 @@ class LiveCompanyTest {
             "session_switch" to """{"session":"S-9","cancel":true}"""), posted)
     }
 
+    @Test fun `a memory is added, changed and deleted for its owner, and one whose answer is lost is not said to have failed`() = runBlocking {
+        val company = open()
+        val context = company.context("ada").first()
+        // All whose memories the agent reads can be given one, also a project that has none yet.
+        assertEquals(listOf(MemoryOwner("Personal", "@ada"), MemoryOwner("Role: Coder", "coder"), MemoryOwner("Project: Web", "P:web")), context.owners)
+        fun filled(form: Field.Form, vararg typed: Pair<String, String>) = form.all.associate { it.key to it.start } + typed
+        posted.clear()
+
+        // A new one needs a name and its text, and is sent whole, as one that is not to take the place of another.
+        val add = memoryForm(company, context.owners[2])
+        assertEquals(listOf("key", "summary", "value"), add.all.map { it.key })
+        assertEquals(listOf("Add a memory", "Add it", "Project: Web. Something to know in every session: how a thing is done here, or what was learned the hard way."), listOf(add.label, add.submit, add.about))
+        assertEquals(listOf("Name", "In a line", "Text"), add.all.map { it.label })
+        assertNull(add.other)
+        assertEquals("A memory needs a name.", assertThrows(IllegalArgumentException::class.java) { runBlocking { add.run(filled(add, "value" to "Something")) } }.message)
+        assertEquals("A memory needs its text.", assertThrows(IllegalArgumentException::class.java) { runBlocking { add.run(filled(add, "key" to "build", "value" to " ")) } }.message)
+        assertEquals(emptyList<Pair<String, String>>(), posted.toList())
+        assertNull(add.run(filled(add, "key" to " build ", "summary" to " How to build ", "value" to "Run `make`.\n")))
+        assertEquals(listOf("context_set" to """{"scope":"P:web","key":"build","value":"Run `make`.\n","summary":"How to build","expected_updated_at":""}"""), posted.toList())
+        // One that has the name already is not written over: that is said, and nothing is sent.
+        posted.clear()
+        assertEquals("There is a memory called “taken” there already. Change that one, or choose another name.", assertThrows(IllegalArgumentException::class.java) { runBlocking { add.run(filled(add, "key" to "taken", "value" to "Mine") ) } }.message)
+        assertEquals(emptyList<Pair<String, String>>(), posted.toList())
+
+        // One that is changed opens with all of it, keeps its key, and is sent only if something was changed.
+        posted.clear()
+        val change = memoryForm(company, context.owners[1], context.memories[1])
+        assertEquals(mapOf("summary" to "Two", "value" to "All of two"), filled(change))
+        assertEquals(listOf("Change “k2”", "Save", "Role: Coder"), listOf(change.label, change.submit, change.about))
+        assertNull(change.run(filled(change)))
+        assertEquals(emptyList<Pair<String, String>>(), posted.toList())
+        change.run(filled(change, "value" to "All of two, and more"))
+        assertEquals(listOf("context_set" to """{"scope":"coder","key":"k2","value":"All of two, and more","summary":"Two","expected_updated_at":"2026-01-01T10:00:00Z"}"""), posted.toList())
+        // What the company refuses is said as it says it, and an answer that never came is not a refusal.
+        assertEquals("Only a manager may change a role's memories.", assertThrows(ServeRefused::class.java) { runBlocking { change.run(filled(change, "value" to "locked")) } }.message)
+        assertThrows(ServeUnavailable::class.java) { runBlocking { change.run(filled(change, "value" to "lost")) } }
+        // The form's filling tells the two apart: after a lost answer it only sends again on a button that says so.
+        val filling = io.github.turkeyman.headcount.core.settings.Filling(change)
+        assertFalse(filling.save(filled(change, "value" to "lost")))
+        assertTrue(filling.state.value.unknown != null && filling.state.value.refused == null)
+
+        // It is deleted from the same form, after being asked.
+        posted.clear()
+        assertEquals("Delete “k2”? It cannot be brought back.", change.other!!.confirm)
+        change.other!!.run()
+        assertEquals(listOf("context_delete" to """{"scope":"coder","key":"k2"}"""), posted.toList())
+        // One that cannot be read first gives no form to change it with.
+        assertThrows(ServeRefused::class.java) { runBlocking { memoryForm(company, context.owners[0], context.memories[0]) } }
+        Unit
+    }
+
+    @Test fun `a memory that somebody else changed or deleted meanwhile is not written over unseen`() = runBlocking {
+        val company = open()
+        val context = company.context("ada").first()
+        fun filled(form: Field.Form, vararg typed: Pair<String, String>) = form.all.associate { it.key to it.start } + typed
+        fun said(form: Field.Form, values: Map<String, String>) = assertThrows(Exception::class.java) { runBlocking { form.run(values) } }.message
+        val change = memoryForm(company, context.owners[1], context.memories[1])
+        val mine = filled(change, "value" to "Mine")
+        posted.clear()
+
+        // Another writer changes it while it is rewritten here. That is said and nothing is sent; what was typed is still the form's to send.
+        k2 = ROLE_NOTE.replace("10:00:00Z", "11:00:00Z").replace("@morgan", "@grace")
+        assertEquals("@grace changed this memory while you were writing. Save again to put yours in its place.", said(change, mine))
+        assertEquals(emptyList<Pair<String, String>>(), posted.toList())
+        // Saving again is meant, and goes against the version that was then seen.
+        assertNull(change.run(mine))
+        assertEquals(listOf("context_set" to """{"scope":"coder","key":"k2","value":"Mine","summary":"Two","expected_updated_at":"2026-01-01T11:00:00Z"}"""), posted.toList())
+
+        // Where it changes between the look and the save the company refuses. The memory is read again before the
+        // next save, which then goes against what that found.
+        posted.clear()
+        assertEquals("@riley changed this memory while you were writing. Save again to put yours in its place.", said(change, filled(change, "value" to "raced")))
+        assertNull(change.run(mine))
+        assertEquals(listOf("2026-01-01T11:00:00Z", "2026-01-01T12:00:00Z"), posted.map { it.second.substringAfter("\"expected_updated_at\":\"").removeSuffix("\"}") })
+        assertEquals("""{"scope":"coder","key":"k2","value":"Mine","summary":"Two","expected_updated_at":"2026-01-01T12:00:00Z"}""", posted.last().second)
+        // The same where the company says it in an answer that is otherwise in order.
+        posted.clear()
+        assertEquals("@quinn changed this memory while you were writing. Save again to put yours in its place.", said(change, filled(change, "value" to "clashed")))
+        assertNull(change.run(mine))
+        assertEquals(listOf("2026-01-01T12:00:00Z", "2026-01-01T13:00:00Z"), posted.map { it.second.substringAfter("\"expected_updated_at\":\"").removeSuffix("\"}") })
+        // A conflict carries the company's name for it, whichever way it is said.
+        assertEquals(listOf(409, "VERSION_CHANGED"), assertThrows(ServeRefused::class.java) { runBlocking { company.remember("coder", "k2", "raced", "Two", "stale") } }.let { listOf(it.status, it.code) })
+
+        // One that was deleted meanwhile is put back only when that is meant: as a new one, that takes no other's place.
+        posted.clear()
+        k2 = null
+        assertEquals("This memory was deleted while you were writing. Save again to put it back.", said(change, mine))
+        assertEquals(emptyList<Pair<String, String>>(), posted.toList())
+        assertNull(change.run(mine))
+        assertEquals(listOf("context_set" to """{"scope":"coder","key":"k2","value":"Mine","summary":"Two","expected_updated_at":""}"""), posted.toList())
+        Unit
+    }
+
     @Test fun `an agent's context is its prompt by headings and its memories by owner, and a session can be typed into`() = runBlocking {
         val company = open()
         val context = company.context("ada").first()
         assertEquals(listOf(PromptPart("Opening", "3 words", "You are Ada."), PromptPart("Rules", "4 words", "Be brief and kind.")), context.prompt)
         assertEquals(listOf(Memory("Personal", "@ada", "k1", "One"), Memory("Role: Coder", "coder", "k2", "Two")), context.memories)
-        assertEquals(MemoryText("All of two", "2 h ago", "morgan"), company.memory(context.memories[1]))
+        assertEquals(MemoryText("All of two", "2 h ago", "morgan", "2026-01-01T10:00:00Z", "Two"), company.memory(context.memories[1]))
         posted.clear()
         company.tell("ada", "Stop there")
         assertEquals(listOf("session_input" to """{"session":"S-9","text":"Stop there"}"""), posted)

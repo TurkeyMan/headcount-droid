@@ -342,7 +342,7 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
                     }
                 }
             }
-            "context" -> ContextFace(company, now, person!!, open, Modifier.weight(1f))
+            "context" -> ContextFace(company, now, person!!, workspace, open, Modifier.weight(1f))
             else -> {
                 LazyColumn(Modifier.weight(1f), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)) {
                     if (talk.peer) item(key = "peer") { T("A chat with another company. The people and tickets they name are theirs, so nothing in what they write is linked.", Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, c.ink3, lines = 3) }

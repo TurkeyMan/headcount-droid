@@ -18,6 +18,7 @@ import io.github.turkeyman.headcount.core.model.ItemState
 import io.github.turkeyman.headcount.core.model.LimitWindow
 import io.github.turkeyman.headcount.core.model.LogEntry
 import io.github.turkeyman.headcount.core.model.Memory
+import io.github.turkeyman.headcount.core.model.MemoryOwner
 import io.github.turkeyman.headcount.core.model.MemoryText
 import io.github.turkeyman.headcount.core.model.Message
 import io.github.turkeyman.headcount.core.model.ModelOption
@@ -402,12 +403,23 @@ class LiveCompany private constructor(
             notes(it, "personal", "Personal", "@$handle") +
                 it.list("positions").flatMap { p -> notes(p, "notes", "Role: " + p.text("title"), p.text("slug")) } +
                 it.list("projects").flatMap { p -> notes(p, "notes", "Project: " + p.text("name"), "P:" + p.text("slug")) }
+        }.orEmpty(), held?.let {
+            listOf(MemoryOwner("Personal", "@$handle")) + it.list("positions").map { p -> MemoryOwner("Role: " + p.text("title"), p.text("slug")) } +
+                it.list("projects").map { p -> MemoryOwner("Project: " + p.text("name"), "P:" + p.text("slug")) }
         }.orEmpty())
     }
 
+    override suspend fun memoryNames(owner: String): List<String> = client.read(id, "memory?scope=${escaped(owner)}").obj().list("entries").map { it.text("key") }
+
+    override suspend fun remember(owner: String, key: String, text: String, summary: String, was: String?) {
+        client.run(id, "context_set", buildJsonObject { put("scope", owner); put("key", key); put("value", text); put("summary", summary); put("expected_updated_at", was.orEmpty()) })
+    }
+
+    override suspend fun forget(memory: Memory) { client.run(id, "context_delete", buildJsonObject { put("scope", memory.from); put("key", memory.key) }) }
+
     override suspend fun memory(memory: Memory): MemoryText {
         val read = client.read(id, "memory?scope=${escaped(memory.from)}&key=${escaped(memory.key)}").obj()
-        return MemoryText(read.text("value"), ago(read.text("updated_at")), read.text("updated_by").removePrefix("@"))
+        return MemoryText(read.text("value"), ago(read.text("updated_at")), read.text("updated_by").removePrefix("@"), read.text("updated_at"), read.text("summary"))
     }
 
     override suspend fun tell(handle: String, text: String) {

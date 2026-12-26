@@ -250,11 +250,20 @@ data class PromptPart(val title: String, val note: String, val text: String)
 /** A memory an agent can read, by its one line. [scope] says whose it is in words, and [from] names that owner to the company. */
 data class Memory(val scope: String, val from: String, val key: String, val summary: String)
 
-/** The whole of a memory, with when it last changed and who changed it. */
-data class MemoryText(val text: String, val updated: String, val by: String)
+/**
+ * The whole of a memory, with when it last changed and who changed it. [at] is that moment as the company tells it,
+ * another each time the memory is changed, and [summary] its one line as it then stood.
+ */
+data class MemoryText(val text: String, val updated: String, val by: String, val at: String = "", val summary: String = "")
 
-/** What shapes an agent: how it is prompted, in the order it reads the parts, and what it can remember. */
-data class AgentContext(val prompt: List<PromptPart>, val memories: List<Memory>)
+/** Whose memories an agent reads: its own, a role's or a project's. [label] says so in words and [from] names the owner to the company, as a [Memory] does. */
+data class MemoryOwner(val label: String, val from: String)
+
+/**
+ * What shapes an agent: how it is prompted, in the order it reads the parts, and what it can remember. [owners] are
+ * all whose memories it reads, also those that have none yet.
+ */
+data class AgentContext(val prompt: List<PromptPart>, val memories: List<Memory>, val owners: List<MemoryOwner> = memories.map { MemoryOwner(it.scope, it.from) }.distinct())
 
 /** A prompt by its first and second level headings. What comes before the first heading is the "Opening". */
 fun promptParts(prompt: String): List<PromptPart> {

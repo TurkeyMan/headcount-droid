@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -25,7 +26,9 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.turkeyman.headcount.Workspace
 import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.memoryForm
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.AgentContext
 import io.github.turkeyman.headcount.core.model.Memory
@@ -34,7 +37,9 @@ import io.github.turkeyman.headcount.core.model.Person
 import io.github.turkeyman.headcount.core.model.Snapshot
 import io.github.turkeyman.headcount.theme.Dim
 import io.github.turkeyman.headcount.theme.Hc
+import io.github.turkeyman.headcount.ui.Button
 import io.github.turkeyman.headcount.ui.Icon
+import io.github.turkeyman.headcount.ui.IconButton
 import io.github.turkeyman.headcount.ui.Line
 import io.github.turkeyman.headcount.ui.Markdown
 import io.github.turkeyman.headcount.ui.RefChip
@@ -47,11 +52,13 @@ import kotlinx.coroutines.CancellationException
  * prompt and a memory each show one line; a tap unfolds the whole. A memory is read when first unfolded, once.
  */
 @Composable
-fun ContextFace(company: Company, now: Snapshot, person: Person, open: (Address) -> Unit, modifier: Modifier) {
+fun ContextFace(company: Company, now: Snapshot, person: Person, workspace: Workspace, open: (Address) -> Unit, modifier: Modifier) {
     val c = Hc.colors
-    val context by remember(person.handle) { company.context(person.handle) }.collectAsStateWithLifecycle(null as AgentContext?)
+    val scope = rememberCoroutineScope()
+    // Read again, and every memory with it, once a form has added, changed or deleted one.
+    val context by remember(person.handle, workspace.changes) { company.context(person.handle) }.collectAsStateWithLifecycle(null as AgentContext?)
     var unfolded by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    val read = remember(person.handle) { mutableStateMapOf<String, Result<MemoryText>>() }
+    val read = remember(person.handle, workspace.changes) { mutableStateMapOf<String, Result<MemoryText>>() }
     val fold: (String) -> Unit = { key -> unfolded = if (key in unfolded) unfolded - key else unfolded + key }
 
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
@@ -85,15 +92,22 @@ fun ContextFace(company: Company, now: Snapshot, person: Person, open: (Address)
 
             Title("MEMORIES IT CAN READ", held.memories.size.toString())
             if (held.memories.isEmpty()) T("None.", Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), color = c.ink3)
-            for ((scope, memories) in held.memories.groupBy { it.scope }) {
-                T(scope, Modifier.padding(start = Dim.pad, top = 10.dp, bottom = 2.dp), Hc.type.tiny.copy(fontWeight = FontWeight.Bold), c.ink3)
-                for (memory in memories) {
-                    val key = "memory:$scope:${memory.key}"
+            // Each whose memories it reads, also one that has none yet, so that it can be given its first.
+            for (owner in held.owners) {
+                Row(Modifier.padding(start = Dim.pad, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    T(owner.label, Modifier.weight(1f), Hc.type.tiny.copy(fontWeight = FontWeight.Bold), c.ink3)
+                    IconButton("plus", "Add a memory, ${owner.label}", c.ink3) { workspace.fill(scope, "A memory cannot be added now") { memoryForm(company, owner) } }
+                }
+                for (memory in held.memories.filter { it.from == owner.from }) {
+                    val key = "memory:${owner.label}:${memory.key}"
                     FoldLine(key in unfolded, { fold(key) }) {
                         T(memory.key, Modifier.padding(end = 8.dp), Hc.type.mono.copy(fontWeight = FontWeight.Bold))
                         T(memory.summary, Modifier.weight(1f), Hc.type.small, c.ink2)
                     }
-                    if (key in unfolded) Column(Modifier.padding(start = Dim.pad + 20.dp, end = Dim.pad, bottom = 10.dp)) { Whole(company, memory, key, read, open) }
+                    if (key in unfolded) Column(Modifier.padding(start = Dim.pad + 20.dp, end = Dim.pad, bottom = 10.dp)) {
+                        Whole(company, memory, key, read, open)
+                        Button("Change or delete…", Modifier.padding(top = 8.dp)) { workspace.fill(scope, "${memory.key} cannot be changed now") { memoryForm(company, owner, memory) } }
+                    }
                 }
             }
         }
