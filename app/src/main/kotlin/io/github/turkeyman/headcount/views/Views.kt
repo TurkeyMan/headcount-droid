@@ -100,6 +100,7 @@ import io.github.turkeyman.headcount.core.model.Tone
 import io.github.turkeyman.headcount.core.model.tone
 import io.github.turkeyman.headcount.core.model.words
 import io.github.turkeyman.headcount.Workspace
+import io.github.turkeyman.headcount.core.ArticleReading
 import io.github.turkeyman.headcount.core.articleForm
 import io.github.turkeyman.headcount.theme.Dim
 import io.github.turkeyman.headcount.theme.Hc
@@ -836,30 +837,62 @@ private fun ArticleView(company: Company, address: Address, workspace: Workspace
     val c = Hc.colors
     val scope = rememberCoroutineScope()
     val slug = address.id
+    val reading = remember(company, slug) { ArticleReading(company, slug) }
+    val state by reading.state.collectAsStateWithLifecycle()
     // The article is read again once a form has changed something, so that what was written is what is seen.
-    // What came of reading it is kept beside it: one that the company does not have is said to be missing, and one
-    // that could not be read is said to be that, and stays as it was last read where it was.
-    var read by remember(slug) { mutableStateOf<Pair<Article?, String?>?>(null) }
-    LaunchedEffect(slug, workspace.changes) {
-        read = try { company.article(slug) to null } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { read?.first to (e.message ?: "The company does not answer.") }
-    }
-    val failed = read?.second
-    val article = read?.first ?: run {
-        if (failed != null) Column(Modifier.fillMaxSize().padding(Dim.pad)) { T("Could not read this article: $failed", color = c.ink2, lines = 6) } else if (read != null) Missing(address)
+    LaunchedEffect(reading, workspace.changes) { reading.read() }
+    // Its versions, while they are being chosen from: null until they are read, or why they could not be.
+    var choosing by remember(slug) { mutableStateOf(false) }
+    var versions by remember(slug) { mutableStateOf<Result<List<Pair<Int?, Pair<String, String>>>>?>(null) }
+    val now = state.now ?: run {
+        // One that the company does not have is said to be missing, and one that could not be read is said to be that.
+        state.failed?.let { Column(Modifier.fillMaxSize().padding(Dim.pad)) { T("Could not read this article: $it", color = c.ink2, lines = 6) } } ?: if (state.read) Missing(address) else Unit
         return
     }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        T("kb:" + article.summary.slug, style = Hc.type.mono, color = c.ink3)
-        T(article.summary.title, style = Hc.type.large, lines = 4)
-        T(article.summary.tags.joinToString("  ") { "#$it" } + "  ·  updated " + article.summary.updated + if (article.by.isEmpty()) "" else " by @${article.by}", style = Hc.type.small, color = c.ink2)
-        failed?.let { Callout(Tone.Failed) { T("Could not read this article again: $it", lines = 6) } }
-        if (article.archived) Callout(Tone.Waiting) {
+        val article = state.shown
+        T("kb:" + now.summary.slug, style = Hc.type.mono, color = c.ink3)
+        T((article ?: now).summary.title, style = Hc.type.large, lines = 4)
+        T(now.summary.tags.joinToString("  ") { "#$it" } + "  ·  updated " + now.summary.updated + if (now.by.isEmpty()) "" else " by @${now.by}", style = Hc.type.small, color = c.ink2)
+        state.failed?.let { Callout(Tone.Failed) { T("Could not read this article again: $it", lines = 6) } }
+        state.wanted?.let { wanted ->
+            Callout(Tone.Waiting) {
+                T("Version $wanted" + (now.version?.let { " of $it" } ?: ""), style = Hc.type.strong)
+                T("This is how it read before.", style = Hc.type.small, color = c.ink2)
+                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button("Back to the latest") { scope.launch { reading.look(null) } }
+                    state.old?.let { old -> Button("Bring it back…") { workspace.fill(scope, "This version cannot be brought back now") { articleForm(company, slug, old) { scope.launch { reading.look(null) } } } } }
+                }
+            }
+        }
+        if (now.archived) Callout(Tone.Waiting) {
             T("Archived", style = Hc.type.strong)
             T("It no longer turns up in lists and searches. Changing it brings it back.", style = Hc.type.small, color = c.ink2, lines = 3)
         }
-        Button("Change…") { workspace.fill(scope, "This article cannot be changed now") { articleForm(company, slug) } }
+        state.says?.let { Callout(Tone.Failed) { T(it, lines = 6) } }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button("Change…") { workspace.fill(scope, "This article cannot be changed now") { articleForm(company, slug) } }
+            Button("Earlier versions…", enabled = state.earlier) {
+                choosing = true; versions = null
+                scope.launch { versions = try { Result.success(reading.versions()) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Result.failure(e) } }
+            }
+        }
         Line()
-        Markdown(article.body, open)
+        if (article != null) Markdown(article.body, open) else T("Reading…", color = c.ink3)
+    }
+    if (choosing) Sheet("Versions", { choosing = false }) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val read = versions
+            if (read == null) T("Reading…", color = c.ink3)
+            else read.fold({ all ->
+                for ((version, named) in all) Column(Modifier.fillMaxWidth().tap(label = "Read ${named.first}") { choosing = false; scope.launch { reading.look(version) } }.padding(vertical = 8.dp)) {
+                    T(named.first, style = Hc.type.strong)
+                    if (named.second.isNotEmpty()) T(named.second, style = Hc.type.small, color = c.ink2, lines = 3)
+                }
+            }, { T("These could not be read: " + (it.message ?: "no answer"), color = c.ink2, lines = 6) })
+        }
+    }
     }
 }
 
