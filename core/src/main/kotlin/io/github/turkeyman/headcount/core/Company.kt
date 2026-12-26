@@ -66,6 +66,19 @@ interface Company {
     /** The whole of one memory from an agent's context. */
     suspend fun memory(memory: Memory): MemoryText
 
+    /** The names of the memories of the owner the company knows as [owner]. */
+    suspend fun memoryNames(owner: String): List<String>
+
+    /**
+     * Writes a memory down for the owner the company knows as [owner], under [key]; [summary] is its one line. [was]
+     * is the [MemoryText.at] it was read with, or null where there is to be none of that name yet. Where that is no
+     * longer so the company refuses, with the code "VERSION_CHANGED"; an older one does not look.
+     */
+    suspend fun remember(owner: String, key: String, text: String, summary: String, was: String?)
+
+    /** Deletes a memory. */
+    suspend fun forget(memory: Memory)
+
     /** Types [text] straight into an agent's live session; refused when it has none. */
     suspend fun tell(handle: String, text: String)
 

@@ -12,8 +12,8 @@ data class CompanyEntry(val id: String, val name: String)
 @Serializable
 private data class Registry(val companies: List<CompanyEntry> = emptyList())
 
-/** Serve carried out the request and refused it, with its reason in words. */
-class ServeRefused(message: String, val status: Int) : Exception(message)
+/** Serve carried out the request and refused it, with its reason in words. [code] is its name for the reason, where it gives one. */
+class ServeRefused(message: String, val status: Int, val code: String? = null) : Exception(message)
 
 /**
  * The requests a signed-in person makes of a Serve, in the four ways the web client's transport has:
@@ -64,7 +64,7 @@ class ServeClient(private val session: ServeSession) {
     /** A change made through a tool, such as "conv_post". Gives the tool's result. Sent once; see the class note. */
     suspend fun run(company: String?, tool: String, args: JsonObject): JsonElement {
         val reply = json.parseToJsonElement(send(base(company) + "tool/" + tool, args.toString())) as? JsonObject
-        if ((reply?.get("ok") as? JsonPrimitive)?.content != "true") throw ServeRefused((reply?.get("error") as? JsonPrimitive)?.content ?: "Serve refused $tool.", 200)
+        if ((reply?.get("ok") as? JsonPrimitive)?.content != "true") throw ServeRefused((reply?.get("error") as? JsonPrimitive)?.content ?: "Serve refused $tool.", 200, (reply?.get("code") as? JsonPrimitive)?.takeIf { it.isString }?.content)
         return reply?.get("result") ?: JsonObject(emptyMap())
     }
 
@@ -74,8 +74,8 @@ class ServeClient(private val session: ServeSession) {
         val reply = session.call(path, if (body == null) "GET" else "POST", body, mapOf("X-Headcount-User" to user()))
         if (reply.status == 401) throw SignInRequired()
         if (!reply.ok) {
-            val reason = try { ((json.parseToJsonElement(reply.body) as JsonObject)["error"] as JsonPrimitive).content } catch (_: Exception) { "HTTP ${reply.status}" }
-            throw ServeRefused(reason, reply.status)
+            val said = try { json.parseToJsonElement(reply.body) as? JsonObject } catch (_: Exception) { null }
+            throw ServeRefused((said?.get("error") as? JsonPrimitive)?.content ?: "HTTP ${reply.status}", reply.status, (said?.get("code") as? JsonPrimitive)?.takeIf { it.isString }?.content)
         }
         return reply
     }

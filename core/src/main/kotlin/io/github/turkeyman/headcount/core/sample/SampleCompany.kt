@@ -36,6 +36,7 @@ import io.github.turkeyman.headcount.core.model.LogEntry
 import io.github.turkeyman.headcount.core.model.ModelOption
 import io.github.turkeyman.headcount.core.model.AgentContext
 import io.github.turkeyman.headcount.core.model.Memory
+import io.github.turkeyman.headcount.core.model.MemoryOwner
 import io.github.turkeyman.headcount.core.model.MemoryText
 import io.github.turkeyman.headcount.core.model.promptParts
 import io.github.turkeyman.headcount.core.model.AccountOptions
@@ -204,10 +205,29 @@ class SampleCompany : Company {
 
     override fun context(handle: String): Flow<AgentContext> = flowOf(AgentContext(
         promptParts("You are ${state.value.person(handle)?.name ?: handle}, working in the sample company.\n\n## Work through Headcount\n\nRead the ticket before working and keep its `now` current.\n\n## Role guidance\n\nWrite the smallest change that does the job, and say what you checked."),
-        listOf(Memory("Personal", "@$handle", "failing-check", "The check to rerun after the stream change"), Memory("Role: Coder", "coder", "migrations", "Extra checks for a migration")),
+        listOf(MemoryOwner("Personal", "@$handle"), MemoryOwner("Role: Coder", "coder"), MemoryOwner("Project: Web", "P:web")).flatMap { owner -> notesOf(owner.from).map { (name, note) -> Memory(owner.label, owner.from, name, note.first) } },
+        listOf(MemoryOwner("Personal", "@$handle"), MemoryOwner("Role: Coder", "coder"), MemoryOwner("Project: Web", "P:web")),
     ))
 
-    override suspend fun memory(memory: Memory): MemoryText = MemoryText("**${memory.summary}.** This is a sample memory; a real one holds what the agent wrote down for later.", "2 days ago", "morgan")
+    // What is remembered in the sample, by its owner and then its name: the one line and the whole, each change counted.
+    private val notes = mutableMapOf<String, LinkedHashMap<String, Pair<String, MemoryText>>>()
+    private var written = 0
+    private fun sampleNote(summary: String) = summary to MemoryText("**$summary.** This is a sample memory; a real one holds what the agent wrote down for later.", "2 days ago", "morgan", "0", summary)
+    private fun notesOf(owner: String) = notes.getOrPut(owner) {
+        when { owner.startsWith("@") -> linkedMapOf("failing-check" to sampleNote("The check to rerun after the stream change")); owner == "coder" -> linkedMapOf("migrations" to sampleNote("Extra checks for a migration")); else -> linkedMapOf() }
+    }
+
+    override suspend fun memory(memory: Memory): MemoryText = notesOf(memory.from)[memory.key]?.second ?: throw ServeRefused("No memory ${memory.key}.", 404)
+
+    override suspend fun memoryNames(owner: String): List<String> = notesOf(owner).keys.toList()
+
+    override suspend fun remember(owner: String, key: String, text: String, summary: String, was: String?) {
+        if (notesOf(owner)[key]?.second?.at != was) throw ServeRefused("The memory is no longer as it was read.", 200, "VERSION_CHANGED")
+        val line = summary.ifEmpty { text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(160) }
+        notesOf(owner)[key] = line to MemoryText(text, "just now", me.handle, (++written).toString(), line)
+    }
+
+    override suspend fun forget(memory: Memory) { notesOf(memory.from).remove(memory.key) }
 
     override suspend fun tell(handle: String, text: String) {}
 
