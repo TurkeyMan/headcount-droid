@@ -101,5 +101,5 @@ fun liveSettings(client: ServeClient, company: String?, companyName: String, adm
                 },
                 empty = "You have no tokens."))))
         },
-    ) + companyPages(client, company, companyName, admin, ::ago)
+    ) + companyPages(client, company, companyName, admin, ::ago, zone)
 }

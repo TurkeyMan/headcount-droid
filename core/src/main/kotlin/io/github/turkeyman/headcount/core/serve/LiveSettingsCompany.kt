@@ -62,7 +62,7 @@ internal suspend fun linkRepository(client: ServeClient, company: String?, slug:
     })
 }
 
-internal fun companyPages(client: ServeClient, company: String?, companyName: String, admin: Boolean, ago: (String) -> String): List<SettingsPage> {
+internal fun companyPages(client: ServeClient, company: String?, companyName: String, admin: Boolean, ago: (String) -> String, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): List<SettingsPage> {
 
     fun projectPage(slug: String, name: String): SettingsPage = SettingsPage("project:$slug", "Company", name, "A project: what it is called, who leads it and where it stands.") {
         val project = client.read(company, "projects").list("projects").firstOrNull { it.text("slug") == slug } ?: throw ServeRefused("That project is no longer listed.", 404)
@@ -252,5 +252,5 @@ internal fun companyPages(client: ServeClient, company: String?, companyName: St
     // An administrator sees what the server runs with and may change it. That page says all the other does, and on a
     // server that takes no changes while it runs it shows what the other would.
     val running = ServerSettings({ path, body -> client.ask(path, body) }, started = { told -> if (told == null) host.load() else started(told) }).page
-    return ofCompany + peoplePages(client, company) + ofServer + (if (admin) listOf(updates, running) else listOf(host))
+    return ofCompany + peoplePages(client, company, zone) + ofServer + (if (admin) listOf(updates, running) else listOf(host))
 }

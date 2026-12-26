@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +51,9 @@ import io.github.turkeyman.headcount.core.Unsent
 import io.github.turkeyman.headcount.core.settings.FormDraft
 import io.github.turkeyman.headcount.core.settings.Unsaved
 import io.github.turkeyman.headcount.core.settings.Field
+import io.github.turkeyman.headcount.core.settings.PageReading
+import io.github.turkeyman.headcount.core.settings.Went
+import io.github.turkeyman.headcount.core.settings.attempt
 import io.github.turkeyman.headcount.core.settings.Input
 import io.github.turkeyman.headcount.core.settings.Row as Entry
 import io.github.turkeyman.headcount.core.settings.RowAction
@@ -70,8 +74,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** What a page read: its parts, or why it could not be read. Null while it is being read. */
-private class Read(val sections: List<Section>?, val failed: String?)
 
 /** Where the changes of a page's forms are kept until they are saved: with what is typed and not sent, by the page the list opens and the page shown. */
 private class Keeping(val workspace: Workspace, val root: String, val page: String) {
@@ -101,11 +103,15 @@ fun SettingsPageScreen(first: SettingsPage, workspace: Workspace, onClose: () ->
     BackHandler(onBack = back)
     // The page is read when it opens and again after anything on it is changed.
     var round by remember(page) { mutableStateOf(0) }
-    val read by produceState<Read?>(null, page, round) {
-        value = try { Read(page.load(), null) } catch (e: CancellationException) { throw e } catch (e: Exception) { Read(value?.sections, e.message ?: "Serve did not answer.") }
-    }
+    val reading = remember(page) { PageReading(page) }
+    val read by reading.state.collectAsState()
+    LaunchedEffect(page, round) { reading.read() }
     // A page with something under way is read again by itself until that is over.
-    LaunchedEffect(page, read) { if (read != null) page.again()?.let { delay(it); round++ } }
+    LaunchedEffect(page, read.reads) { if (read.reads > 0) page.again()?.let { delay(it); round++ } }
+    // Where it is not known whether something was done, nothing on the page is asked again until it was read afresh.
+    val unknown: () -> Unit = { reading.unknown(); round++ }
+    // What the page was about is gone, as a reading after a lost answer found: the page is left, and what was not saved of it with it.
+    LaunchedEffect(page, read.gone) { if (read.gone) { for (one in keeping.waiting) workspace.typed(one, ""); leave() } }
     // What a form gave back to be shown once, until the page is left.
     var shown by remember(page) { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -141,17 +147,20 @@ fun SettingsPageScreen(first: SettingsPage, workspace: Workspace, onClose: () ->
             }
             val now = read
             when {
-                now == null -> T("Reading…", color = c.ink3)
+                now.reads == 0 -> T("Reading…", color = c.ink3)
                 else -> {
-                    now.failed?.let { why -> Callout(Tone.Failed) { T(why, lines = 6); Button("Try again", Modifier.padding(top = 8.dp)) { round++ } } }
+                    now.doubt?.let { said -> Callout(Tone.Waiting) { T(said, lines = 6) } }
+                    now.failed?.let { why -> Callout(Tone.Failed) { T(why, lines = 6); Button("Try again", Modifier.padding(top = 8.dp), enabled = !now.reading) { round++ } } }
                     for (section in now.sections.orEmpty()) {
                         if (section.title.isNotEmpty()) T(section.title.uppercase(), Modifier.padding(top = 6.dp).semantics { heading() }, Hc.type.heading, c.ink2)
                         if (section.about.isNotEmpty()) T(section.about, style = Hc.type.small, color = c.ink2, lines = 6)
                         for (field in section.fields) when (field) {
                             is Field.Info -> InfoField(field)
-                            is Field.Action -> ActionField(field) { round++ }
-                            is Field.Table -> TableField(field, keeping, onChanged = { round++ }, onShown = { label, value -> shown = label to value }, onOpen = { stack = stack + it })
-                            is Field.Form -> FormField(field, keeping, startOpen = true, onChanged = { round++ }, onShown = { value -> shown = field.label to value })
+                            // What does away with the thing shown leaves its page for the list it stood in, which is read again.
+                            // What was not saved of the thing is gone with it.
+                            is Field.Action -> ActionField(field, now.locked, unknown) { if (field.leaves) { for (one in waiting) workspace.typed(one, ""); leave() } else round++ }
+                            is Field.Table -> TableField(field, keeping, now.locked, unknown, onChanged = { round++ }, onShown = { label, value -> shown = label to value }, onOpen = { stack = stack + it })
+                            is Field.Form -> FormField(field, keeping, startOpen = !field.shut, locked = now.locked, onUnknown = unknown, onChanged = { round++ }, onShown = { value -> shown = field.label to value }, onOpen = { stack = stack + it })
                         }
                     }
                 }
@@ -178,7 +187,7 @@ private class Doing {
 
 /** Something to do at once. One that asks first asks in place, with the way out on the left. */
 @Composable
-private fun ActionField(action: Field.Action, onChanged: () -> Unit) {
+private fun ActionField(action: Field.Action, locked: Boolean, onUnknown: () -> Unit, onChanged: () -> Unit) {
     val c = Hc.colors
     val scope = rememberCoroutineScope()
     var asking by remember(action.label) { mutableStateOf(false) }
@@ -186,7 +195,12 @@ private fun ActionField(action: Field.Action, onChanged: () -> Unit) {
     val run = {
         doing.busy = true; doing.refused = null
         scope.launch {
-            try { action.run(); asking = false; onChanged() } catch (e: CancellationException) { throw e } catch (e: Exception) { doing.refused = e.message ?: "Serve did not answer." }
+            when (val went = attempt { action.run() }) {
+                Went.Done -> { asking = false; onChanged() }
+                is Went.Refused -> doing.refused = went.why
+                // The question is put away with the answer open: it is asked afresh of what the page shows once it was read again.
+                is Went.Unknown -> { asking = false; onUnknown() }
+            }
             doing.busy = false
         }
         Unit
@@ -194,7 +208,7 @@ private fun ActionField(action: Field.Action, onChanged: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (action.help.isNotEmpty()) T(action.help, style = Hc.type.small, color = c.ink2, lines = 6)
         doing.refused?.let { Callout(Tone.Failed) { T(it, lines = 6) } }
-        if (asking && (action.confirm != null || action.asks != null)) {
+        if (asking && !locked && (action.confirm != null || action.asks != null)) {
             // A question that depends on how things stand is asked of the company now, and nothing can be confirmed before it is known.
             val question by produceState(if (action.asks == null) action.confirm else null, action.label) { action.asks?.let { value = it() } }
             T(question ?: "Asking…", lines = 4, color = if (question == null) c.ink3 else c.ink)
@@ -202,12 +216,12 @@ private fun ActionField(action: Field.Action, onChanged: () -> Unit) {
                 Button("Cancel", Modifier.weight(1f), enabled = !doing.busy) { asking = false; doing.refused = null }
                 Button(if (doing.busy) "Working…" else action.label, Modifier.weight(1f), primary = true, enabled = !doing.busy && question != null, onTap = run)
             }
-        } else Button(if (doing.busy) "Working…" else action.label, Modifier.fillMaxWidth(), enabled = !doing.busy) { if (action.confirm != null || action.asks != null) asking = true else run() }
+        } else Button(if (doing.busy) "Working…" else action.label, Modifier.fillMaxWidth(), enabled = !doing.busy && !locked) { if (action.confirm != null || action.asks != null) asking = true else run() }
     }
 }
 
 @Composable
-private fun TableField(table: Field.Table, keeping: Keeping, onChanged: () -> Unit, onShown: (String, String) -> Unit, onOpen: (SettingsPage) -> Unit) {
+private fun TableField(table: Field.Table, keeping: Keeping, locked: Boolean, onUnknown: () -> Unit, onChanged: () -> Unit, onShown: (String, String) -> Unit, onOpen: (SettingsPage) -> Unit) {
     val c = Hc.colors
     val scope = rememberCoroutineScope()
     // The row whose actions are open, and the action of it that is asking first.
@@ -217,8 +231,12 @@ private fun TableField(table: Field.Table, keeping: Keeping, onChanged: () -> Un
     fun run(action: RowAction, row: Entry) {
         doing.busy = true; doing.refused = null
         scope.launch {
-            try { action.run(row); open = null; asking = null; onChanged() }
-            catch (e: CancellationException) { throw e } catch (e: Exception) { doing.refused = e.message ?: "Serve did not answer." }
+            when (val went = attempt { action.run(row) }) {
+                Went.Done -> { open = null; asking = null; onChanged() }
+                is Went.Refused -> doing.refused = went.why
+                // The row is shut and the page read again: the row may be gone by then.
+                is Went.Unknown -> { open = null; asking = null; onUnknown() }
+            }
             doing.busy = false
         }
     }
@@ -251,24 +269,24 @@ private fun TableField(table: Field.Table, keeping: Keeping, onChanged: () -> Un
                         T(ask.confirm!!, lines = 4)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button("Cancel", Modifier.weight(1f), enabled = !doing.busy) { asking = null; doing.refused = null }
-                            Button(if (doing.busy) "Working…" else ask.label, Modifier.weight(1f), primary = true, enabled = !doing.busy) { run(ask, row) }
+                            Button(if (doing.busy) "Working…" else ask.label, Modifier.weight(1f), primary = true, enabled = !doing.busy && !locked) { run(ask, row) }
                         }
                     } else {
                         if (own != null) Button("Open", Modifier.fillMaxWidth()) { onOpen(own(row)) }
-                        for (action in table.actions) Button(if (doing.busy) "Working…" else action.label, Modifier.fillMaxWidth(), enabled = !doing.busy) {
+                        for (action in table.actions) Button(if (doing.busy) "Working…" else action.label, Modifier.fillMaxWidth(), enabled = !doing.busy && !locked) {
                             if (action.confirm != null) asking = action else run(action, row)
                         }
                     }
                 }
             }
         }
-        table.add?.let { form -> FormField(form, keeping, startOpen = false, onChanged = onChanged, onShown = { value -> onShown(form.label, value) }) }
+        for (form in listOfNotNull(table.add) + table.more) FormField(form, keeping, startOpen = false, locked = locked, onUnknown = onUnknown, onChanged = onChanged, onShown = { value -> onShown(form.label, value) }, onOpen = onOpen)
     }
 }
 
 /** Values to fill in and send. One that adds to a table stays shut behind its own button until asked for. */
 @Composable
-private fun FormField(form: Field.Form, keeping: Keeping, startOpen: Boolean, onChanged: () -> Unit, onShown: (String) -> Unit) {
+private fun FormField(form: Field.Form, keeping: Keeping, startOpen: Boolean, locked: Boolean, onUnknown: () -> Unit, onChanged: () -> Unit, onShown: (String) -> Unit, onOpen: (SettingsPage) -> Unit) {
     val c = Hc.colors
     val scope = rememberCoroutineScope()
     val doing = remember { Doing() }
@@ -296,23 +314,29 @@ private fun FormField(form: Field.Form, keeping: Keeping, startOpen: Boolean, on
         doing.refused?.let { Callout(Tone.Failed) { T(it, lines = 6) } }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!startOpen) Button("Cancel", Modifier.weight(1f), enabled = !doing.busy) { isOpen = false; doing.refused = null; draft.reset(); follow() }
-            Button(if (doing.busy) "Working…" else form.submit, Modifier.weight(1f), primary = true, enabled = !doing.busy) {
+            Button(if (doing.busy) "Working…" else form.submit, Modifier.weight(1f), primary = true, enabled = !doing.busy && !locked) {
                 doing.busy = true; doing.refused = null
                 scope.launch {
                     try {
                         // What is typed while this is under way stays a change of its own, and keeps a form that adds open.
-                        val given = form.run(draft.sending())
+                        val sent = draft.sending()
+                        val given = form.run(sent)
                         if (draft.saved() && !startOpen) { isOpen = false; draft.reset() }
                         follow()
                         if (given != null) onShown(given)
                         onChanged()
+                        // What was made has a page of its own, which is opened to be filled in.
+                        form.opens?.let { onOpen(it(sent)) }
                     } catch (e: CancellationException) { draft.notSaved(refused = false); throw e } catch (e: Exception) {
-                        doing.refused = e.message ?: "Serve did not answer."
+                        // Where nothing tells whether it was done, that is said over the page and not as a refusal. What was
+                        // typed stays, and nothing is sent again until the page was read afresh, which tells.
+                        val went = attempt { throw e }
+                        doing.refused = (went as? Went.Refused)?.why
                         // Where nothing tells whether it was saved, the page is read again, which does.
-                        val known = Unsent.refused(e) || e is IllegalArgumentException
+                        val known = went is Went.Refused
                         draft.notSaved(known)
                         follow()
-                        if (!known) onChanged()
+                        if (!known) onUnknown()
                     }
                     doing.busy = false
                 }
