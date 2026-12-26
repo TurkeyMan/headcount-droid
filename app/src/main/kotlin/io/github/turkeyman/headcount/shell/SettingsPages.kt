@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -447,9 +448,17 @@ fun SettingsIndex(pages: List<SettingsPage>, onOpen: (SettingsPage) -> Unit) {
     val c = Hc.colors
     for ((scope, of) in pages.groupBy { it.scope }) {
         io.github.turkeyman.headcount.ui.SectionTitle(scope)
-        for (page in of) Row(Modifier.fillMaxWidth().heightIn(min = Dim.row).tap { onOpen(page) }.padding(horizontal = Dim.pad), verticalAlignment = Alignment.CenterVertically) {
-            T(page.title, Modifier.weight(1f), Hc.type.strong)
-            Icon("forward", c.ink3, size = 18.dp)
+        for (page in of) androidx.compose.runtime.key(page.id) {
+            // What the page has to tell without being opened stands under its name, with a mark.
+            val news = page.news?.says?.let { says -> says.collectAsStateWithLifecycle().value }
+            Row(Modifier.fillMaxWidth().heightIn(min = Dim.row).tap { onOpen(page) }.padding(horizontal = Dim.pad), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    T(page.title, style = Hc.type.strong)
+                    if (news != null) T(news, style = Hc.type.small, color = c.ink2, lines = 2)
+                }
+                if (news != null) Box(Modifier.padding(end = 8.dp).size(7.dp).background(c.accent))
+                Icon("forward", c.ink3, size = 18.dp)
+            }
         }
     }
 }

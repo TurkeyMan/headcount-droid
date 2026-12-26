@@ -80,6 +80,78 @@ class ServerUpdatesTest {
     private fun save(form: Field.Form, mode: String) = runBlocking { form.run(mapOf("automatic" to mode)) }
     private val trialWords = " It is on trial for a minute then, and if it fails the version before it comes back by itself."
 
+    private fun look() = runBlocking { updates.page.news!!.look() }
+    private fun told() = updates.page.news!!.says.value
+
+    @Test fun `a version that waits is told without the page being opened`() {
+        assertEquals(600_000L, updates.page.news!!.every)
+        assertNull(told())
+        // Looking reads what the server says, and asks nothing of it.
+        look()
+        assertNull(told())
+        idle("checked_at" to iso(clock), "latest" to out("0.2.0"))
+        look()
+        assertEquals("Version 0.2.0 of the server is out", told())
+        say("staged" to "0.2.0")
+        look()
+        assertEquals("Version 0.2.0 of the server is ready", told())
+        // One the server will restart into by itself: as it was told to do, or as it says it plans.
+        say("automatic" to "install")
+        look()
+        assertEquals("The server will restart into version 0.2.0", told())
+        say("automatic" to "tell", "restart" to buildJsonObject { put("version", "0.2.0") })
+        look()
+        assertEquals("The server will restart into version 0.2.0", told())
+        // On trial there is nothing for a person to do, and once it is kept and the latest there is nothing to tell.
+        say("version" to "0.2.0", "staged" to null, "restart" to null, "trying" to true)
+        look()
+        assertNull(told())
+        say("trying" to false, "latest" to buildJsonObject { put("version", "0.2.0"); put("newer", false) })
+        look()
+        assertNull(told())
+        assertEquals(emptyList<Pair<String, String>>(), asked)
+    }
+
+    @Test fun `an answer that is lost or cannot be read leaves what was told, and a server that cannot update itself tells nothing`() {
+        idle("checked_at" to iso(clock), "latest" to out("0.2.0"))
+        look()
+        up = false
+        look()
+        assertEquals("Version 0.2.0 of the server is out", told())
+        up = true
+        garbled = true
+        look()
+        assertEquals("Version 0.2.0 of the server is out", told())
+        garbled = false
+        say("service" to false)
+        look()
+        assertNull(told())
+    }
+
+    @Test fun `nothing is told while the server restarts or does not answer`() {
+        idle("checked_at" to iso(clock), "staged" to "0.2.0", "latest" to out("0.2.0"))
+        val page = load()
+        assertEquals("Version 0.2.0 of the server is ready", told())
+        run(page.action("Restart the server"))
+        assertNull(told())
+        // While it restarts the server is not read for this: the page follows the restart.
+        idle("version" to "0.2.0", "checked_at" to iso(clock), "latest" to out("0.3.0"))
+        look()
+        assertNull(told())
+        load()
+        assertEquals("Version 0.3.0 of the server is out", told())
+        // A server that was to restart by itself and says nothing is taken to be doing that.
+        say("staged" to "0.3.0", "automatic" to "install")
+        load()
+        assertEquals("The server will restart into version 0.3.0", told())
+        up = false
+        load()
+        assertNull(told())
+        up = true
+        look()
+        assertEquals("The server will restart into version 0.3.0", told())
+    }
+
     @Test fun `opened, it looks for a newer version by itself once, and says what runs and what is out`() {
         var page = load()
         assertEquals(listOf("update/check" to "{}"), asked)
