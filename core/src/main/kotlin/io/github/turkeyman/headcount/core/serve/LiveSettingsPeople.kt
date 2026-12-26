@@ -81,6 +81,9 @@ internal fun heldBy(role: JsonObject, all: List<JsonObject>): String? {
     return if (holders.isNotEmpty()) "First take it from everyone who holds it: ${holders.joinToString(", ")}." else if (under.isNotEmpty()) "First let ${under.joinToString(", ")} answer to another role." else null
 }
 
+/** What can become of waiting work when a role's account runs out, as the company names each and as it is said. */
+private val RUN_OUT = listOf("off" to "Wait for the account", "swap" to "Move the session to another of these", "handover" to "Start afresh on another, from a brief")
+
 /** The pages of roles, people, GitHub, guidance and review criteria. A day is the day of [zone]. */
 internal fun peoplePages(client: ServeClient, company: String?, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): List<SettingsPage> {
     suspend fun roles(): List<JsonObject> = client.read(company, "positions").list("positions")
@@ -97,6 +100,8 @@ internal fun peoplePages(client: ServeClient, company: String?, zone: java.time.
         val holders = role.words("occupants").map { it.removePrefix("@") }
         val others = staff().filter { it.text("handle") !in holders }.map { it.text("handle") to "${it.text("display").ifEmpty { it.text("name") }} (@${it.text("handle")})" }
         val held = heldBy(role, all)
+        // What becomes of waiting work when the role's account runs out. A role that says nothing of it waits.
+        val out = role.text("exhaustion_migration").ifEmpty { "off" }
         // Which role this is, as the company numbers them. Without it a delete could fall on another that has come to have its name.
         val number = (role["id"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()?.takeIf { it > 0 }
         listOf(
@@ -132,8 +137,12 @@ internal fun peoplePages(client: ServeClient, company: String?, zone: java.time.
             Section("What its holders run on", "A new session of this role starts on one of these that has room. With none listed, each account offers its usual model. A person's own choice, made from their badge, comes first.",
                 listOf(Field.Table("Models it may use", role.list("worker_model_pairs").map { Row(it.text("account_id") + "|" + it.text("model"), it.text("model"), listOfNotNull("On " + it.text("account"), it.text("effort").ifEmpty { null }?.let { e -> "Effort $e" })) },
                     empty = "None listed: each account offers its usual model."),
-                    Field.Info("When its account runs out", mapOf("swap" to "Move the session to another of these", "handover" to "Start afresh on another, from a brief")[role.text("exhaustion_migration")] ?: "Wait for the account",
-                        "Changed in the desk client"))),
+                    Field.Info("Changing the models", "Not from here", "Changed in the desk client"),
+                    Field.Form("When its account runs out", listOf(Input.Choice("exhaustion_migration", "Work that is waiting", RUN_OUT + listOfNotNull((out to out).takeIf { RUN_OUT.none { known -> known.first == out } }), out,
+                        "What happens to work that is waiting."))) { made ->
+                        made["exhaustion_migration"]?.takeIf { it != out }?.let { client.run(company, "position_define", buildJsonObject { put("slug", slug); put("exhaustion_migration", it) }) }
+                        null
+                    })),
             roleReach(role) { change -> client.run(company, "position_define", JsonObject(mapOf<String, JsonElement>("slug" to JsonPrimitive(slug)) + change)) },
             Section("Copying and deleting", fields = listOf(
                 Field.Form("Copy this role", listOf(Input.Text("name", "Title", value = role.text("title") + " (copy)")), submit = "Copy",

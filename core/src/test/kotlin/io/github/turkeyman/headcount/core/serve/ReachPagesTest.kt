@@ -1,6 +1,7 @@
 package io.github.turkeyman.headcount.core.serve
 
 import io.github.turkeyman.headcount.core.settings.Field
+import io.github.turkeyman.headcount.core.settings.Input
 import io.github.turkeyman.headcount.core.settings.Row
 import io.github.turkeyman.headcount.core.settings.Section
 import io.github.turkeyman.headcount.core.settings.SettingsPage
@@ -75,6 +76,25 @@ class ReachPagesTest {
         coder = """"codex_sandbox":null,"codex_sandbox_editable":false,"codex_sandbox_default":"confined","network":null,"network_applies":false"""
         assertEquals(listOf(Field.Info("Shell access", "As the server is set: confined", "Changed by a person who manages"), Field.Info("Internet access", "On", "This server cannot hold agents to it")),
             reach(page.load(), "What its holders may reach")!!.fields)
+    }
+
+    @Test fun `a role's page says what happens when its account runs out, and sends a change of it by itself`() = runBlocking {
+        val page = opened("roles", "Roles", Row("coder", "Coder"))
+        fun runOut(sections: List<Section>) = sections.single { it.title == "What its holders run on" }.fields.filterIsInstance<Field.Form>().single { it.label == "When its account runs out" }
+        // A role that says nothing of it waits for the account.
+        val form = runOut(page.load())
+        assertEquals(listOf("off" to "Wait for the account", "swap" to "Move the session to another of these", "handover" to "Start afresh on another, from a brief"), (form.all.single() as Input.Choice).options)
+        assertEquals("off", form.all.single().start)
+        form.run(emptyMap())
+        form.run(mapOf("exhaustion_migration" to "off"))
+        assertEquals(emptyList<Pair<String, String>>(), posted.toList())
+        form.run(mapOf("exhaustion_migration" to "handover"))
+        assertEquals(listOf("position_define" to """{"slug":"coder","exhaustion_migration":"handover"}"""), posted.toList())
+        // What the company holds is what the form opens with, also where it is a way this app does not know.
+        coder += ""","exhaustion_migration":"swap""""
+        assertEquals("swap", runOut(page.load()).all.single().start)
+        coder = coder.replace("swap", "later")
+        assertEquals("later" to "later", runOut(page.load()).let { (it.all.single() as Input.Choice).options.last().also { last -> assertEquals(last.first, it.all.single().start) } })
     }
 
     @Test fun `an agent's page reads its own over its role's, and saves a change to the agent by its handle`() = runBlocking {
