@@ -23,7 +23,15 @@ jobs:
         with:
           cache-read-only: false
       - name: Test the core and build the debug app
-        run: ./gradlew :core:test :app:assembleDebug
+        run: set -o pipefail; ./gradlew :core:test :app:assembleDebug 2>&1 | tee build-log.txt
+      # What the build said and what each test came to, for a run that failed: the run's own log is not always in reach.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: |
+            build-log.txt
+            core/build/test-results/test/*.xml
       # The debug app, to download from the run and install on a phone. It is signed with a throwaway key made on
       # the runner, so each build must be installed fresh; a release build needs a kept signing key.
       - uses: actions/upload-artifact@v4
