@@ -5,9 +5,12 @@ package io.github.turkeyman.headcount.core.serve
 
 import io.github.turkeyman.headcount.core.settings.Field
 import io.github.turkeyman.headcount.core.settings.Input
+import io.github.turkeyman.headcount.core.settings.News
 import io.github.turkeyman.headcount.core.settings.Section
 import io.github.turkeyman.headcount.core.settings.SettingsPage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -23,6 +26,8 @@ import java.time.format.DateTimeFormatter
 
 private const val UPDATE = "/api/serve/update"
 private const val HOUR = 3_600_000L
+/** How often what the page has to tell is read again while the page is shut. */
+private const val NEWS_MS = 10 * 60_000L
 private val NOTHING = JsonObject(emptyMap())
 /** What the server does when a new version is out. */
 private val MODES = listOf("install" to "Install it and restart", "tell" to "Say so here", "off" to "Do not look for one")
@@ -33,6 +38,12 @@ private val DAY_AND_HOUR = DateTimeFormatter.ofPattern("d MMM 'at' HH:mm")
 private fun JsonObject.word(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.ifEmpty { null }
 private fun JsonObject.yes(key: String): Boolean = word(key) == "true"
 private fun JsonObject.part(key: String): JsonObject? = this[key] as? JsonObject
+/**
+ * The server answered, and not with what it runs: with something that is no JSON at all, or that does not say it. It
+ * is there, so this is not the silence of a restart.
+ */
+private class Unread : ServeUnavailable("The server's answer could not be read.")
+
 private fun spaced(vararg parts: String?): String = parts.filterNotNull().joinToString(" · ")
 
 /**
@@ -60,7 +71,10 @@ class ServerUpdates(private val ask: suspend (String, JsonObject) -> JsonElement
     private var asked = 0
     private var latest = 0
 
-    val page = SettingsPage("updates", "Server", "Updates", "Which version of the server runs, and changing to another.", again = { again() }) { load() }
+    /** What whoever runs the server would want to know without opening the page. */
+    private val told = MutableStateFlow<String?>(null)
+
+    val page = SettingsPage("updates", "Server", "Updates", "Which version of the server runs, and changing to another.", again = { again() }, news = News(NEWS_MS, told) { look() }) { load() }
 
     private fun at(iso: String?): Instant? = try { OffsetDateTime.parse(iso).toInstant() } catch (_: Exception) { null }
     private fun ago(iso: String?): String? = at(iso)?.let { Duration.between(it, Instant.ofEpochMilli(clock())) }?.let { if (it.toMinutes() < 1) "just now" else LiveCompany.words(it) + " ago" }
@@ -75,6 +89,30 @@ class ServerUpdates(private val ask: suspend (String, JsonObject) -> JsonElement
      */
     private fun planned(): String? = now?.let { it.part("restart")?.word("version") ?: it.word("staged").takeIf { _ -> it.word("automatic") == "install" } }
     private fun idle(): Boolean = now?.let { it.word("doing") == null && !it.yes("trying") } == true && next == null && away == null
+
+    /**
+     * That a version waits: one the server will restart into, one that is ready, or one that is out. Nothing while a
+     * version is on trial or the server is changing over, as that is not for a person to act on, and nothing of a
+     * server that cannot change its version.
+     */
+    private fun news(): String? {
+        val said = now ?: return null
+        if (!said.yes("service") || said.yes("trying") || next != null || away != null) return null
+        planned()?.let { return "The server will restart into version $it" }
+        said.word("staged")?.let { return "Version $it of the server is ready" }
+        return said.part("latest")?.takeIf { it.yes("newer") }?.word("version")?.let { "Version $it of the server is out" }
+    }
+
+    /**
+     * Reads what the server says of itself again, while the page is shut. A restart is followed here as on the page,
+     * so that one begun there and left is seen to its end, and a server that was to restart and says nothing is taken
+     * to be doing that. Any other server that does not answer leaves what was last told standing, and so does an
+     * answer that cannot be read, whatever the server was to do: it tells nothing, of a restart either.
+     */
+    private suspend fun look() {
+        if (sending != null) return
+        try { hear(shut = true) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+    }
 
     /** After how long the page is read again by itself, while something is under way; null when nothing is. */
     private fun again(): Long? = when {
@@ -91,12 +129,12 @@ class ServerUpdates(private val ask: suspend (String, JsonObject) -> JsonElement
      */
     private fun read(said: JsonElement): JsonObject = (said as? JsonObject)?.takeIf { told ->
         (told["version"] as? JsonPrimitive)?.takeIf { it.isString }?.content.isNullOrBlank().not() && (told["service"] as? JsonPrimitive)?.booleanOrNull != null
-    } ?: throw ServeUnavailable("The server's answer could not be read.")
+    } ?: throw Unread()
 
     /** Asks, and takes in the state the server answers with, unless a later question was answered first. */
     private suspend fun tell(path: String, body: JsonObject) {
         val mine = ++asked
-        val said = read(ask(path, body))
+        val said = read(try { ask(path, body) } catch (_: SerializationException) { throw Unread() })
         if (mine > latest) { latest = mine; heard(said) }
     }
 
@@ -113,17 +151,25 @@ class ServerUpdates(private val ask: suspend (String, JsonObject) -> JsonElement
                 next = null
             }
         }
+        told.value = news()
     }
 
-    private suspend fun load(): List<Section> {
+    /**
+     * Reads what the server says of itself and follows a restart by it. False where it says nothing because it is
+     * restarting; throws where it cannot be read for any other reason. On the page an answer that cannot be read
+     * while it was to restart is waited out as silence is; with the page [shut] it is left alone. Neither changes what
+     * is told, as the server is there and has not said otherwise.
+     */
+    private suspend fun hear(shut: Boolean = false): Boolean {
         val waiting = now != null && (sending != null || !idle() || planned() != null)
         try { tell(UPDATE, NOTHING) } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // A server that was about to restart and says nothing is restarting, which is no failure of the page.
-            if (!gone(e) || !waiting) throw e
+            if (!gone(e) || !waiting || (shut && e is Unread)) throw e
             next?.let { it.silent = true } ?: run { if (away == null) away = clock() }
-            return sections()
+            if (e !is Unread) told.value = news()
+            return false
         }
         val said = now!!
         next?.let { going ->
@@ -134,8 +180,15 @@ class ServerUpdates(private val ask: suspend (String, JsonObject) -> JsonElement
                 next = null
                 failed = if (said.word("staged") != null) "The server has not restarted. It still runs version ${said.word("version")}."
                     else "The server did not change to version ${going.to ?: "another"}. It runs version ${said.word("version")}."
+                told.value = news()
             }
         }
+        return true
+    }
+
+    private suspend fun load(): List<Section> {
+        if (!hear()) return sections()
+        val said = now!!
         // Whoever opens this wants to know what there is. A server that cannot find out says so on the page.
         if (said.yes("service") && idle() && sending == null && failed == null && said.word("staged") == null && clock() - maxOf(looked, at(said.word("checked_at"))?.toEpochMilli() ?: 0L) > HOUR) {
             looked = clock()
@@ -180,11 +233,12 @@ class ServerUpdates(private val ask: suspend (String, JsonObject) -> JsonElement
         next = mine
         kept = null
         failed = null
+        told.value = news()
         try { ask(RESTART, buildJsonObject { put("dry_run", false) }) } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (gone(e)) return
-            if (next === mine) next = null
+            if (next === mine) { next = null; told.value = news() }
             throw e
         }
     }

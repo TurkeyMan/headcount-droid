@@ -11,6 +11,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -18,6 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 import java.time.ZoneOffset
+import java.util.concurrent.atomic.AtomicReference
 
 /** The settings page that brings the server to another version, against a server played here as one run by its service. */
 class ServerUpdatesTest {
@@ -79,6 +86,181 @@ class ServerUpdatesTest {
     private fun question(action: Field.Action) = runBlocking { action.asks!!() }
     private fun save(form: Field.Form, mode: String) = runBlocking { form.run(mapOf("automatic" to mode)) }
     private val trialWords = " It is on trial for a minute then, and if it fails the version before it comes back by itself."
+
+    private fun look() = runBlocking { updates.page.news!!.look() }
+    private fun told() = updates.page.news!!.says.value
+
+    @Test fun `a version that waits is told without the page being opened`() {
+        assertEquals(600_000L, updates.page.news!!.every)
+        assertNull(told())
+        // Looking reads what the server says, and asks nothing of it.
+        look()
+        assertNull(told())
+        idle("checked_at" to iso(clock), "latest" to out("0.2.0"))
+        look()
+        assertEquals("Version 0.2.0 of the server is out", told())
+        say("staged" to "0.2.0")
+        look()
+        assertEquals("Version 0.2.0 of the server is ready", told())
+        // One the server will restart into by itself: as it was told to do, or as it says it plans.
+        say("automatic" to "install")
+        look()
+        assertEquals("The server will restart into version 0.2.0", told())
+        say("automatic" to "tell", "restart" to buildJsonObject { put("version", "0.2.0") })
+        look()
+        assertEquals("The server will restart into version 0.2.0", told())
+        // On trial there is nothing for a person to do, and once it is kept and the latest there is nothing to tell.
+        say("version" to "0.2.0", "staged" to null, "restart" to null, "trying" to true)
+        look()
+        assertNull(told())
+        say("trying" to false, "latest" to buildJsonObject { put("version", "0.2.0"); put("newer", false) })
+        look()
+        assertNull(told())
+        assertEquals(emptyList<Pair<String, String>>(), asked)
+    }
+
+    @Test fun `an answer that is lost or cannot be read leaves what was told, and a server that cannot update itself tells nothing`() {
+        idle("checked_at" to iso(clock), "latest" to out("0.2.0"))
+        look()
+        up = false
+        look()
+        assertEquals("Version 0.2.0 of the server is out", told())
+        up = true
+        garbled = true
+        look()
+        assertEquals("Version 0.2.0 of the server is out", told())
+        garbled = false
+        say("service" to false)
+        look()
+        assertNull(told())
+    }
+
+    @Test fun `nothing is told while the server restarts or does not answer`() {
+        idle("checked_at" to iso(clock), "staged" to "0.2.0", "latest" to out("0.2.0"))
+        val page = load()
+        assertEquals("Version 0.2.0 of the server is ready", told())
+        run(page.action("Restart the server"))
+        assertNull(told())
+        idle("version" to "0.2.0", "checked_at" to iso(clock), "latest" to out("0.3.0"))
+        load()
+        assertEquals("Version 0.3.0 of the server is out", told())
+        // A server that was to restart by itself and says nothing is taken to be doing that.
+        say("staged" to "0.3.0", "automatic" to "install")
+        load()
+        assertEquals("The server will restart into version 0.3.0", told())
+        up = false
+        load()
+        assertNull(told())
+        up = true
+        look()
+        assertEquals("The server will restart into version 0.3.0", told())
+    }
+
+    @Test fun `a restart asked for on the page and then left is followed to its end with the page shut`() {
+        idle("checked_at" to iso(clock), "staged" to "0.2.0", "latest" to out("0.2.0"))
+        run(load().action("Restart the server"))
+        assertNull(told())
+        // The page is shut from here. The server goes quiet, which is the restart and nothing to tell.
+        up = false
+        look()
+        assertNull(told())
+        // It is back on the version it was to become: the restart is over, and what is out since is told again.
+        up = true
+        idle("version" to "0.2.0", "checked_at" to iso(clock), "latest" to out("0.3.0"))
+        look()
+        assertEquals("Version 0.3.0 of the server is out", told())
+        assertEquals("It has passed its trial and is kept · Looked for a newer one just now", load().info("Running").note)
+
+        // One that never restarted is given up after a minute, and what still waits is told again.
+        idle("version" to "0.2.0", "checked_at" to iso(clock), "staged" to "0.3.0", "latest" to out("0.3.0"))
+        run(load().action("Restart the server"))
+        look()
+        assertNull(told())
+        clock += 61_000
+        look()
+        assertEquals("Version 0.3.0 of the server is ready", told())
+        assertEquals("The server has not restarted. It still runs version 0.2.0.", load().info("Went wrong").value)
+    }
+
+    @Test fun `a server that was to restart by itself and goes quiet tells nothing with the page shut, and tells again once it is back`() {
+        idle("checked_at" to iso(clock), "staged" to "0.2.0", "automatic" to "install", "latest" to out("0.2.0"))
+        look()
+        assertEquals("The server will restart into version 0.2.0", told())
+        // It answers with something that cannot be read. It is there, so that is no restart, and the line stays.
+        garbled = true
+        look()
+        assertEquals("The server will restart into version 0.2.0", told())
+        // The page takes no restart from it either: opened then, it still waits for the one that was planned.
+        garbled = false
+        assertEquals("The server restarts into it by itself as soon as no agent is working.$trialWords", load()[1].about)
+        // Nor does the open page put the line away over such an answer, though it waits it out.
+        garbled = true
+        assertEquals(listOf("Was running", "The server does not answer"), load().infos().map { it.label })
+        assertEquals("The server will restart into version 0.2.0", told())
+        garbled = false
+        look()
+        assertEquals("The server will restart into version 0.2.0", told())
+        // It says nothing: it is taken to be restarting, as the page takes it, and the line is put away.
+        up = false
+        look()
+        assertNull(told())
+        look()
+        assertNull(told())
+        // Back on the new version, with another out since.
+        up = true
+        idle("version" to "0.2.0", "checked_at" to iso(clock), "automatic" to "install", "latest" to out("0.3.0"))
+        look()
+        assertEquals("Version 0.3.0 of the server is out", told())
+        // A server that was to do nothing and says nothing keeps its line: that is an answer lost, not a restart.
+        up = false
+        look()
+        assertEquals("Version 0.3.0 of the server is out", told())
+        up = true
+        garbled = true
+        look()
+        assertEquals("Version 0.3.0 of the server is out", told())
+    }
+
+    @Test fun `a body that is no JSON from a server that was to restart keeps the line, until the server is gone`() {
+        // The page asks as it does in the app: through the client, of a server that answers over the wire.
+        val answers = AtomicReference("state")
+        val state = AtomicReference("")
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/api/auth/login" -> MockResponse().setBody("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}""")
+                request.path == "/api/auth/me" -> MockResponse().setBody("""{"id":7}""")
+                answers.get() == "gone" -> MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                answers.get() == "page" -> MockResponse().setBody("<p>Welcome</p>")
+                request.path == "/api/serve/update" -> MockResponse().setBody(state.get())
+                else -> MockResponse().setResponseCode(404).setBody("""{"error":"No such thing"}""")
+            }
+        }
+        server.start()
+        try {
+            val session = ServeSession(server.url("/").toString().trimEnd('/'), OkHttpClient(), MemoryCredentialStore(), { 0 }) {}
+            runBlocking { session.signIn("manu", "secret", remember = false) }
+            val client = ServeClient(session)
+            updates = ServerUpdates({ path, body -> client.ask(path, body) }, { clock }, ZoneOffset.UTC)
+            idle("checked_at" to iso(clock), "staged" to "0.2.0", "automatic" to "install", "latest" to out("0.2.0"))
+            state.set(JsonObject(said.toMap()).toString())
+            look()
+            assertEquals("The server will restart into version 0.2.0", told())
+            // It answers well, with a page that is no JSON. That is no restart: the line stays, shut and open.
+            answers.set("page")
+            look()
+            assertEquals("The server will restart into version 0.2.0", told())
+            assertEquals(listOf("Was running", "The server does not answer"), load().infos().map { it.label })
+            assertEquals("The server will restart into version 0.2.0", told())
+            // Then it is gone, which is the restart, and the line is put away.
+            answers.set("gone")
+            look()
+            assertNull(told())
+            answers.set("state")
+            look()
+            assertEquals("The server will restart into version 0.2.0", told())
+        } finally { server.shutdown() }
+    }
 
     @Test fun `opened, it looks for a newer version by itself once, and says what runs and what is out`() {
         var page = load()
