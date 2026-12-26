@@ -36,7 +36,7 @@ class SignInRequired : Exception("Sign in required.")
 class SignInFailed(message: String, val status: Int, val retryAfterSeconds: Long? = null) : Exception(message)
 
 /** Serve could not be reached, or answered with something other than what was asked for. */
-class ServeUnavailable(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class ServeUnavailable(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 @Serializable
 data class Credentials(
