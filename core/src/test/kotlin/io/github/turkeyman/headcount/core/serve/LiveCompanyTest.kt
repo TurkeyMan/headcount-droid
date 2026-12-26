@@ -16,6 +16,8 @@ import io.github.turkeyman.headcount.core.handsOver
 import io.github.turkeyman.headcount.core.isFree
 import io.github.turkeyman.headcount.core.workerForm
 import io.github.turkeyman.headcount.core.model.Pool
+import io.github.turkeyman.headcount.core.model.Article
+import io.github.turkeyman.headcount.core.model.ArticleSummary
 import io.github.turkeyman.headcount.core.model.BlockedTicket
 import io.github.turkeyman.headcount.core.model.ReasonCount
 import io.github.turkeyman.headcount.core.model.SilentAgent
@@ -49,6 +51,7 @@ import io.github.turkeyman.headcount.core.settings.Input
 import io.github.turkeyman.headcount.core.model.Memory
 import io.github.turkeyman.headcount.core.settings.Field
 import io.github.turkeyman.headcount.core.memoryForm
+import io.github.turkeyman.headcount.core.articleForm
 import io.github.turkeyman.headcount.core.model.MemoryOwner
 import io.github.turkeyman.headcount.core.model.MemoryText
 import io.github.turkeyman.headcount.core.model.ModelOption
@@ -96,6 +99,8 @@ class LiveCompanyTest {
     // A chat that is made while the app is in use: it is not there at first.
     @Volatile private var later = ""
     @Volatile private var noWeeks = false
+    // The article on deploying as the company holds it now: its version, who wrote that, and whether it is archived.
+    @Volatile private var deploy = Triple(3, "@morgan", false)
     // The role's memory as the company holds it now; null once it is deleted.
     private val ROLE_NOTE = """{"key":"k2","value":"All of two","summary":"Two","updated_at":"2026-01-01T10:00:00Z","updated_by":"@morgan"}"""
     @Volatile private var k2: String? = ROLE_NOTE
@@ -230,6 +235,17 @@ class LiveCompanyTest {
                         if (tool == "ticket_update" && "\"cancelled\"" in posted.last().second) return MockResponse().setResponseCode(503).setHeader("Retry-After", "0").setBody("""{"error":"Busy"}""")
                         // Serve takes this one and its answer never arrives.
                         if (tool == "ticket_update" && "\"blocked\"" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                        // An article is read as it stands, and written unless it is at another version than the one named.
+                        if (tool == "kb_read" && "kb:broken" in posted.last().second) return MockResponse().setResponseCode(500).setBody("""{"error":"The database is locked."}""")
+                        if (tool == "kb_read" && "kb:private" in posted.last().second) return MockResponse().setResponseCode(403).setBody("""{"error":"Not yours to read."}""")
+                        if (tool == "kb_read" && "kb:odd" in posted.last().second) return ok("""{"ok":false,"error":"The knowledge base is being moved."}""")
+                        if (tool == "kb_read" && "kb:unnumbered" in posted.last().second) return ok("""{"ok":true,"result":{"slug":"kb:unnumbered","title":"Unnumbered","body":"Text.","tags":[],"updated_at":"2026-01-01T10:00:00Z","updated_by":"@morgan","version":"three"}}""")
+                        if (tool == "kb_read") return if ("kb:gone" in posted.last().second) ok("""{"ok":false,"error":"No such knowledge base article: kb:gone"}""")
+                            else ok("""{"ok":true,"result":{"slug":"kb:deploy","title":"Deploying","body":"Push, then wait.","tags":["ops","ship"],"updated_at":"2026-01-01T10:00:00Z","updated_by":"${deploy.second}","version":${deploy.first},"archived":${deploy.third}}}""")
+                        if (tool == "kb_write" && "\"lost\"" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                        if (tool == "kb_write" && "\"locked\"" in posted.last().second) return ok("""{"ok":false,"error":"Only its author may change it."}""")
+                        if (tool == "kb_write" && "\"raced\"" in posted.last().second) { deploy = Triple(5, "@riley", false); return MockResponse().setResponseCode(409).setBody("""{"error":"The article changed since it was read.","code":"VERSION_CHANGED"}""") }
+                        if (tool == "kb_write") return ok(if ("\"slug\"" in posted.last().second) """{"ok":true,"result":{"slug":"kb:deploy","version":${deploy.first + 1}}}""" else """{"ok":true,"result":{"slug":"kb:how-we-ship"}}""")
                         // Serve refuses to write this memory down, and takes another in without its answer ever arriving.
                         if (tool == "context_set" && "\"locked\"" in posted.last().second) return ok("""{"ok":false,"error":"Only a manager may change a role's memories."}""")
                         // Serve finds this memory changed since it was read, as somebody writes it at that moment. It says so
@@ -1101,6 +1117,99 @@ class LiveCompanyTest {
         assertEquals(listOf("context_delete" to """{"scope":"coder","key":"k2"}"""), posted.toList())
         // One that cannot be read first gives no form to change it with.
         assertThrows(ServeRefused::class.java) { runBlocking { memoryForm(company, context.owners[0], context.memories[0]) } }
+        Unit
+    }
+
+    @Test fun `an article is written, changed with only what was changed, and archived`() = runBlocking {
+        val company = open()
+        fun filled(form: Field.Form, vararg typed: Pair<String, String>) = form.all.associate { it.key to it.start } + typed
+        posted.clear()
+
+        // A new one needs a title and its text, is sent whole, and what the company calls it is what opens.
+        var made: String? = null
+        val new = articleForm(company) { made = it }
+        assertEquals(listOf("New article", "Publish", "What others will need to know again: how something works, or what was decided. Short, and about one thing."), listOf(new.label, new.submit, new.about))
+        assertEquals(listOf("Title", "Text", "Tags"), new.all.map { it.label })
+        assertNull(new.other)
+        assertEquals("An article needs a title.", assertThrows(IllegalArgumentException::class.java) { runBlocking { new.run(filled(new, "body" to "Text")) } }.message)
+        assertEquals("An article needs its text.", assertThrows(IllegalArgumentException::class.java) { runBlocking { new.run(filled(new, "title" to "How we ship", "body" to " ")) } }.message)
+        assertEquals(emptyList<Pair<String, String>>(), posted.toList())
+        assertNull(new.run(filled(new, "title" to " How we ship ", "body" to "Push.\n", "tags" to "Ops, #ship")))
+        assertEquals(listOf("kb_write" to """{"title":"How we ship","body":"Push.\n","tags":["ops","ship"]}"""), posted.toList())
+        assertEquals("how-we-ship", made)
+
+        // One that is changed opens as it reads, and only what was changed is sent, against the version it was read at.
+        posted.clear()
+        val change = articleForm(company, "deploy")
+        assertEquals(mapOf("title" to "Deploying", "body" to "Push, then wait.", "tags" to "ops, ship", "note" to ""), filled(change))
+        assertEquals(listOf("Change the article", "Save", ""), listOf(change.label, change.submit, change.about))
+        posted.clear()
+        assertNull(change.run(filled(change)))
+        assertEquals(emptyList<Pair<String, String>>(), posted.toList())
+        change.run(filled(change, "body" to "Push, then watch.", "note" to " Watching, not waiting "))
+        assertEquals("kb_write" to """{"slug":"kb:deploy","body":"Push, then watch.","note":"Watching, not waiting","expected_version":3}""", posted.last())
+        change.run(filled(change, "tags" to "ops"))
+        assertEquals("kb_write" to """{"slug":"kb:deploy","tags":["ops"],"expected_version":3}""", posted.last())
+        // What the company refuses is said as it says it, and an answer that never came is not a refusal.
+        assertEquals("Only its author may change it.", assertThrows(ServeRefused::class.java) { runBlocking { change.run(filled(change, "body" to "locked")) } }.message)
+        val filling = io.github.turkeyman.headcount.core.settings.Filling(change)
+        assertFalse(filling.save(filled(change, "body" to "lost")))
+        assertTrue(filling.state.value.unknown != null && filling.state.value.refused == null)
+
+        // It is archived from the same form, after being asked; one that is archived already is not offered that.
+        posted.clear()
+        assertEquals(listOf("Archive", "Archive “Deploying”? It no longer turns up in lists and searches. Links to it still work, and changing it brings it back."), change.other!!.let { listOf(it.label, it.confirm) })
+        change.other!!.run()
+        assertEquals(listOf("kb_archive" to """{"slug":"kb:deploy"}"""), posted.toList())
+        deploy = Triple(3, "@morgan", true)
+        assertNull(articleForm(company, "deploy").other)
+        assertEquals(Article(ArticleSummary("deploy", "Deploying", listOf("ops", "ship"), "2 h ago"), "Push, then wait.", 3, "morgan", true), company.article("deploy"))
+        // One that cannot be read first gives no form to change it with.
+        assertEquals("This article can no longer be read.", assertThrows(IllegalStateException::class.java) { runBlocking { articleForm(company, "gone") } }.message)
+        // Only one the company says it has not is none. One it will not show, one it refuses another way and one it fails over are not read, and say why.
+        assertNull(company.article("gone"))
+        for ((slug, why) in listOf("private" to "Not yours to read.", "odd" to "The knowledge base is being moved.", "broken" to "The database is locked."))
+            assertEquals(slug, why, assertThrows(ServeRefused::class.java) { runBlocking { company.article(slug) } }.message)
+        assertEquals("Not yours to read.", assertThrows(ServeRefused::class.java) { runBlocking { articleForm(company, "private") } }.message)
+        // One whose version the company does not give can be read, and is not changed: the change would be taken over anything.
+        assertNull(company.article("unnumbered")!!.version)
+        val unnumbered = articleForm(company, "unnumbered")
+        posted.clear()
+        val refused = assertThrows(IllegalStateException::class.java) { runBlocking { unnumbered.run(filled(unnumbered, "body" to "Mine")) } }
+        assertEquals("The company did not say which version of this article it is at, so it cannot be changed from here.", refused.message)
+        assertEquals(emptyList<String>(), posted.filter { it.first != "kb_read" }.map { it.second })
+        Unit
+    }
+
+    @Test fun `an article that somebody else changed or archived meanwhile is not written over unseen`() = runBlocking {
+        val company = open()
+        fun filled(form: Field.Form, vararg typed: Pair<String, String>) = form.all.associate { it.key to it.start } + typed
+        fun said(form: Field.Form, values: Map<String, String>) = assertThrows(Exception::class.java) { runBlocking { form.run(values) } }.message
+        val change = articleForm(company, "deploy")
+        val mine = filled(change, "body" to "Mine")
+        posted.clear()
+
+        // Another writer changes it while it is rewritten here. That is said and nothing is written; what was typed is still the form's to send.
+        deploy = Triple(4, "@grace", false)
+        assertEquals("@grace changed this article while you were writing. Save again to put yours in its place; theirs stays among its earlier versions.", said(change, mine))
+        assertEquals(emptyList<String>(), posted.filter { it.first != "kb_read" }.map { it.second })
+        // Saving again is meant, and goes against the version that was then seen.
+        assertNull(change.run(mine))
+        assertEquals("""{"slug":"kb:deploy","body":"Mine","expected_version":4}""", posted.last().second)
+
+        // Where it changes between the look and the save the company refuses, as a conflict. The article is read again
+        // at once, and the next save goes against what that found.
+        assertEquals("@riley changed this article while you were writing. Save again to put yours in its place; theirs stays among its earlier versions.", said(change, filled(change, "body" to "raced")))
+        assertNull(change.run(mine))
+        assertEquals("""{"slug":"kb:deploy","body":"Mine","expected_version":5}""", posted.last().second)
+
+        // One that was archived meanwhile is brought back only when that is meant.
+        posted.clear()
+        deploy = Triple(5, "@riley", true)
+        assertEquals("This article was archived while you were writing. Save again to bring it back with your text.", said(change, mine))
+        assertEquals(emptyList<String>(), posted.filter { it.first != "kb_read" }.map { it.second })
+        assertNull(change.run(mine))
+        assertEquals("""{"slug":"kb:deploy","body":"Mine","expected_version":5}""", posted.last().second)
         Unit
     }
 
