@@ -9,6 +9,7 @@ import io.github.turkeyman.headcount.core.model.Fullness
 import io.github.turkeyman.headcount.core.model.AgentContext
 import io.github.turkeyman.headcount.core.model.Article
 import io.github.turkeyman.headcount.core.model.ArticleChange
+import io.github.turkeyman.headcount.core.model.ArticleVersion
 import io.github.turkeyman.headcount.core.model.LogEntry
 import io.github.turkeyman.headcount.core.model.Memory
 import io.github.turkeyman.headcount.core.model.MemoryText
@@ -110,7 +111,10 @@ interface Company {
     /** The picture taken of a run on a ticket; null when it cannot be had. */
     suspend fun proofPicture(run: String): ByteArray?
 
-    suspend fun article(slug: String): Article?
+    suspend fun article(slug: String, version: Int? = null): Article?
+
+    /** The versions of an article, newest first: the first is the article as it is now. */
+    suspend fun articleVersions(slug: String): List<ArticleVersion>
 
     /**
      * Writes an article: a new one where [slug] is null, else what [change] names of that one. Gives its name.

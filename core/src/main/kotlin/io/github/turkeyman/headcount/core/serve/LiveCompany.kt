@@ -8,6 +8,7 @@ import io.github.turkeyman.headcount.core.model.AgentContext
 import io.github.turkeyman.headcount.core.model.AgentState
 import io.github.turkeyman.headcount.core.model.Article
 import io.github.turkeyman.headcount.core.model.ArticleChange
+import io.github.turkeyman.headcount.core.model.ArticleVersion
 import io.github.turkeyman.headcount.core.model.ArticleSummary
 import io.github.turkeyman.headcount.core.model.AttentionItem
 import io.github.turkeyman.headcount.core.model.AttentionKind
@@ -780,11 +781,25 @@ class LiveCompany private constructor(
         client.read(id, "conversation-page?mode=discover&query=${escaped(query)}&limit=40").obj().list("rows").map { Written(it.text("id"), it.text("title"), snippet = it.text("summary")) }
     })
 
-    override suspend fun article(slug: String): Article? {
+    override suspend fun article(slug: String, version: Int?): Article? {
         // Only the company saying that it has no such article makes it none. One it will not show, or fails to read, is not that.
-        val a = try { client.query(id, "kb_read", buildJsonObject { put("slug", "kb:$slug") }).obj() } catch (e: ServeRefused) { if (e.status == 200 && e.message.orEmpty().startsWith(NO_ARTICLE)) return null else throw e }
+        val a = try { client.query(id, "kb_read", buildJsonObject { put("slug", "kb:$slug"); version?.let { put("version", it) } }).obj() } catch (e: ServeRefused) { if (e.status == 200 && e.message.orEmpty().startsWith(NO_ARTICLE)) return null else throw e }
+        // An answer without the article's words is not the article, and one at another version is not the version asked for:
+        // shown as that, it would be read, and brought back, as something it is not.
+        if (listOf("title", "body").any { (a[it] as? JsonPrimitive)?.isString != true }) throw ServeUnavailable("The company's answer does not hold the article.")
+        val at = a.text("version").toIntOrNull()
+        if (version != null && at != version) throw ServeUnavailable("The company's answer is not version $version.")
         return Article(ArticleSummary(slug, a.text("title"), a.strings("tags"), ago(a.text("updated_at"))), a.text("body"),
-            a.text("version").toIntOrNull(), a.text("updated_by").removePrefix("@"), a.flag("archived"))
+            at, a.text("updated_by").removePrefix("@"), a.flag("archived"))
+    }
+
+    override suspend fun articleVersions(slug: String): List<ArticleVersion> {
+        val all = client.query(id, "kb_history", buildJsonObject { put("slug", "kb:$slug") }) as? JsonArray ?: throw ServeUnavailable("The company's answer could not be read.")
+        // One without a number could not be asked for, and a list that leaves one out would pass for the whole of it.
+        return all.map { one ->
+            val v = one.obj()
+            ArticleVersion(v.text("version").toIntOrNull() ?: throw ServeUnavailable("The company's answer could not be read."), v.text("author").removePrefix("@"), ago(v.text("created_at")), v.text("note"))
+        }.sortedByDescending { it.version }
     }
 
     override suspend fun writeArticle(slug: String?, change: ArticleChange, expected: Int?): String {
