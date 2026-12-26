@@ -117,6 +117,8 @@ class LiveCompanyTest {
 
     // Whether the server runs as many agents as it can, so that one who is to start has to wait.
     @Volatile private var crowded = false
+    // Whether the company says that its agents are not the reader's to add or manage.
+    @Volatile private var noWorkers = false
     private val state = """{"me":"manu","stopped":2,"unread":3,
       "decisions":[{"id":"D-7","kind":"decision","from":"@riley","ticket":"T-3","question":"Which way?","options":["Left","Right"],"status":"open","asked_at":"2026-01-01T10:00:00Z","card":"card-1","why_yours":"You own it","context":null}],
       "accounts":[{"name":"main","provider":"claude","windows":[{"key":"k","duration_ms":18000000,"label":"5-hour","used_pct":16.4,"resets_at":"2026-01-01T13:00:00+00:00"},{"key":"f","label":"Fable","used_pct":95,"resets_at":"2026-01-03T12:00:00+00:00"},{"key":"g","label":"Credit","used_pct":40,"resets_at":null}]}],
@@ -137,7 +139,8 @@ class LiveCompanyTest {
                     path == "/api/auth/login" -> ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}""")
                     path == "/api/auth/me" -> ok("""{"id":7}""")
                     path == "/api/company/acme/conversation-page?mode=discover&query=the%20walrus&limit=40" -> { posted += "discover" to path; ok("""{"rows":[{"id":"C-7","title":"Between the two of them","summary":"Is the walrus still in the footer?"}],"hasMore":false}""") }
-                    path == "/api/company/acme/state" -> ok(state.replace("{\"me\":", "{\"places\":{\"taken\":${if (crowded) 3 else 1},\"of\":3},\"me\":").let { if (crowded) it.replace("\"state\":\"sleeping\"", "\"state\":\"queued\"") else it })
+                    path == "/api/company/acme/state" -> ok(state.replace("{\"me\":", "{\"places\":{\"taken\":${if (crowded) 3 else 1},\"of\":3},\"me\":").let { if (crowded) it.replace("\"state\":\"sleeping\"", "\"state\":\"queued\"") else it }
+                        .let { if (noWorkers) it.replace("{\"places\":", "{\"worker_controls\":false,\"places\":") else it })
                     path == "/api/company/acme/burn?scope=company&window=7d" -> ok("""{"bucket_s":86400,"scope":{"kind":"company","ref":null,"label":"Acme"},
                         "totals":{"turns":1210,"unpriced_turns":3,"claude":{"turns":900,"api_key":{"turns":100,"usd":12.5},"signin":{"turns":800,"usd":230.25},"unknown":{"turns":0,"usd":null}},
                           "codex_estimate":{"turns":300,"covered_turns":290,"usd":41},"agy_estimate":{"turns":7,"estimated_turns":0,"usd":null},"other_reported":[{"runtime":"aider","usd":0.004}],
@@ -281,6 +284,12 @@ class LiveCompanyTest {
         val odd = company.search("the walrus").toList().last()
         assertTrue(odd.failed)
         assertEquals(listOf("Knowledge", "Chats"), odd.groups.map { it.title })
+    }
+
+    @Test fun `adding an agent is offered unless the company says its agents are not the reader's to manage`() {
+        assertEquals(listOf(false, true), listOf(open().hire()!!.first, open().hire(first = true)!!.first))
+        noWorkers = true
+        assertEquals(null, open().hire())
     }
 
     private fun open(notes: Notebook? = null): LiveCompany = runBlocking {

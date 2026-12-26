@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,6 +52,8 @@ import io.github.turkeyman.headcount.Workspace
 import io.github.turkeyman.headcount.theme.Dim
 import io.github.turkeyman.headcount.theme.Hc
 import io.github.turkeyman.headcount.ui.Avatar
+import io.github.turkeyman.headcount.ui.Button
+import io.github.turkeyman.headcount.ui.Callout
 import io.github.turkeyman.headcount.ui.Choice
 import io.github.turkeyman.headcount.ui.Count
 import io.github.turkeyman.headcount.ui.Icon
@@ -121,9 +124,30 @@ private fun Empty(text: String) {
 
 private val LIST_END = PaddingValues(bottom = 12.dp)
 
+/** What a company with no agent offers in place of work: adding the first. */
 @Composable
-fun AttentionList(now: Snapshot, workspace: Workspace) {
+private fun FirstAgent(onAdd: () -> Unit) {
+    Callout(Tone.None, Modifier.padding(Dim.pad)) {
+        T(FIRST_AGENT, Modifier.semantics { heading() }, Hc.type.strong)
+        T(FIRST_AGENT_ABOUT, Modifier.padding(top = 4.dp, bottom = 10.dp), Hc.type.small, Hc.colors.ink2, lines = 4)
+        Button("$FIRST_AGENT…", Modifier.fillMaxWidth(), primary = true, onTap = onAdd)
+    }
+}
+
+/**
+ * Opens the form that adds an agent, where the company offers it: null where it does not. A company with no agent
+ * is greeted by it.
+ */
+private fun hiring(company: Company, now: Snapshot, workspace: Workspace): Pair<Boolean, () -> Unit>? {
+    val first = now.people.none { it.kind == PersonKind.Agent }
+    return if (company.hire() == null) null else first to { workspace.hiring = company.hire(first) }
+}
+
+@Composable
+fun AttentionList(now: Snapshot, workspace: Workspace, hire: Pair<Boolean, () -> Unit>? = null) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = LIST_END) {
+        // A company with no agent has nothing that could wait on anyone, so it offers to add the first.
+        hire?.takeIf { it.first }?.let { (_, add) -> item { FirstAgent(add) } }
         item { SectionTitle("Waiting on you", now.attention.size) }
         if (now.attention.isEmpty()) item { Empty("Nothing waits on you.") }
         items(now.attention, key = { it.address.key + it.kind }) { item ->
@@ -166,7 +190,7 @@ private val TEAM_FILTERS = listOf(
 private class TeamRow(val person: Person, val depth: Int, val reports: Int)
 
 @Composable
-fun TeamList(now: Snapshot, me: String, workspace: Workspace) {
+fun TeamList(now: Snapshot, me: String, workspace: Workspace, hire: Pair<Boolean, () -> Unit>? = null) {
     var filter by rememberSaveable { mutableStateOf("all") }
     var folded by rememberSaveable { mutableStateOf(listOf<String>()) }
     var retiredOpen by rememberSaveable { mutableStateOf(false) }
@@ -184,11 +208,15 @@ fun TeamList(now: Snapshot, me: String, workspace: Workspace) {
         Segments(TEAM_FILTERS.map { f -> Choice(f.id, f.title, everyone.count(f.keeps)) }, filter) { filter = it }
         Line()
         LazyColumn(Modifier.weight(1f), contentPadding = LIST_END) {
-            if (rows.isEmpty()) item { Empty("Nobody here.") }
+            hire?.takeIf { it.first }?.let { (_, add) -> item(key = "first-agent") { FirstAgent(add) } }
+            if (rows.isEmpty() && hire?.first != true) item { Empty("Nobody here.") }
             items(rows, key = { it.person.handle }) { row ->
                 PersonRow(now, row, workspace, isFolded = row.person.handle in folded) {
                     folded = if (row.person.handle in folded) folded - row.person.handle else folded + row.person.handle
                 }
+            }
+            if (filter == "all") hire?.takeIf { !it.first }?.let { (_, add) ->
+                item(key = "add-agent") { Button("Add an agent…", Modifier.fillMaxWidth().padding(Dim.pad, 10.dp), onTap = add) }
             }
             // Those who have retired are kept out of the way under a heading of their own, shut until asked for. A
             // company that has run for long has retired hundreds: the latest are shown, the rest on asking.
@@ -327,8 +355,8 @@ fun KnowledgeList(now: Snapshot, workspace: Workspace) {
 fun ModeList(mode: Mode, company: Company, now: Snapshot, workspace: Workspace) {
     val me = company.me.handle
     when (mode) {
-    Mode.Attention -> AttentionList(now, workspace)
-    Mode.Team -> TeamList(now, me, workspace)
+    Mode.Attention -> AttentionList(now, workspace, hiring(company, now, workspace))
+    Mode.Team -> TeamList(now, me, workspace, hiring(company, now, workspace))
     Mode.Chats -> ChatsList(company, now, workspace)
     Mode.Tickets -> TicketsList(now, me, workspace)
     Mode.Knowledge -> KnowledgeList(now, workspace)

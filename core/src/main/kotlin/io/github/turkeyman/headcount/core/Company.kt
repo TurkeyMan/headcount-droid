@@ -138,6 +138,12 @@ interface Company {
     /** The reader's chats that were concluded, a page at a time: the first, or the one that begins at [after]. */
     suspend fun concluded(after: String? = null): ChatPage
 
+    /**
+     * The form that adds an agent with a job of its own, or null where the reader is not offered that here. [first]
+     * greets a reader whose company has no agent yet.
+     */
+    fun hire(first: Boolean = false): HireForm? = null
+
     /** The pages of settings this person may open, in the order they are listed. */
     fun settings(): List<SettingsPage>
 
