@@ -50,6 +50,32 @@ class ModelTest {
         assertNull(now.describe(Address("ticket/T-9999")).kind)
     }
 
+    @Test fun `the sample company takes an agent from the form, into a new job or one there is, and refuses a name that is taken`() = kotlinx.coroutines.runBlocking {
+        val company = SampleCompany()
+        fun of(handle: String) = company.snapshot.value.person(handle)!!
+        val form = company.hire()
+        form.begin()
+        assertEquals(listOf("Claude Max · work", "ChatGPT Pro", "Gemini Ultra"), form.state.value.offered.map { it.name })
+        // A new job, on what was chosen.
+        form.name("Zed"); form.job("Archivist"); form.choose(form.state.value.offered[1])
+        assertNull(form.state.value.joins)
+        assertEquals("zed", form.add())
+        assertEquals(listOf("Zed", "Archivist", "ChatGPT Pro", "Sol", AgentState.Sleeping), of("zed").let { listOf(it.name, it.role, it.account, it.model, it.state) })
+        // A job there is already is joined, and runs on what it runs on.
+        val again = company.hire()
+        again.begin()
+        again.name("Yan"); again.job("archivist")
+        assertEquals("There is a job Archivist already. Yan joins it, and runs on what it runs on.", again.state.value.said)
+        assertEquals("yan", again.add())
+        assertEquals(listOf("Archivist", "ChatGPT Pro", "Sol"), of("yan").let { listOf(it.role, it.account, it.model) })
+        // A name that is taken is refused, and nobody is added.
+        val people = company.snapshot.value.people.size
+        again.name("Zed")
+        assertNull(again.add())
+        assertEquals("@zed is taken. Choose another name.", again.state.value.refused)
+        assertEquals(people, company.snapshot.value.people.size)
+    }
+
     @Test fun `a worker started on a full server waits for a free place, and takes the next that comes free`() = kotlinx.coroutines.runBlocking {
         val company = SampleCompany()
         fun of(handle: String) = company.snapshot.value.person(handle)!!

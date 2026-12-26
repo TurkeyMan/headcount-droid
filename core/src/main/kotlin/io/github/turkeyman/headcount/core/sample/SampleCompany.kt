@@ -3,6 +3,11 @@
 package io.github.turkeyman.headcount.core.sample
 
 import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.HireForm
+import io.github.turkeyman.headcount.core.Hires
+import io.github.turkeyman.headcount.core.Job
+import io.github.turkeyman.headcount.core.SignIn
+import io.github.turkeyman.headcount.core.SignIns
 import io.github.turkeyman.headcount.core.TicketWork
 import io.github.turkeyman.headcount.core.ChatPage
 import io.github.turkeyman.headcount.core.ChatWork
@@ -97,6 +102,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import io.github.turkeyman.headcount.core.serve.ServerSettings
+import io.github.turkeyman.headcount.core.serve.handleFromName
 import io.github.turkeyman.headcount.core.serve.ServeRefused
 import io.github.turkeyman.headcount.core.serve.ServeUnavailable
 import io.github.turkeyman.headcount.core.serve.mayRaiseLimit
@@ -559,6 +565,31 @@ class SampleCompany : Company {
     }
 
     override suspend fun goneAccounts(): List<Fullness> = emptyList()
+
+    // An agent is added here as in a company, and is there at once: a job is no more than what the agent is said to do.
+    override fun hire(first: Boolean): HireForm = HireForm(object : Hires {
+        private val runsOn = listOf(Triple(WORK, "claude", "Opus 5.5"), Triple(GPT, "codex", "Sol"), Triple(GEMINI, "gemini", "Neon"))
+        private fun titles() = state.value.people.filter { it.kind == PersonKind.Agent && it.pool == null }.map { it.role }.distinct()
+
+        override suspend fun read() = SignIns(runsOn.mapIndexed { at, (name, maker, model) ->
+            SignIn(at + 1L, name, maker, name, true, "$model · ${ACCOUNTS.first { it.name == name }.fullest?.used ?: 0}% used", null, model)
+        }, emptyList())
+        override suspend fun check(one: SignIn) = read()
+        override fun jobs() = titles()
+        override fun joins(job: String): Job? = titles().indexOfFirst { it.equals(job.trim(), ignoreCase = true) }.takeIf { it >= 0 }?.let { Job(it.toLong(), handleFromName(titles()[it]), titles()[it]) }
+
+        override suspend fun add(name: String, job: String, joins: Job?, account: SignIn?): String {
+            val called = name.trim()
+            val handle = handleFromName(called)
+            if (handle.isEmpty()) throw IllegalArgumentException("The name needs a letter or a digit to make a handle from.")
+            if (state.value.person(handle) != null) throw IllegalStateException("@$handle is taken. Choose another name.")
+            // One who joins a job runs on what the others in it run on.
+            val like = joins?.let { joined -> state.value.people.firstOrNull { it.role == joined.title } }
+            val on = runsOn.firstOrNull { it.first == (like?.account ?: account?.name) } ?: runsOn.first()
+            state.update { now -> now.copy(people = now.people + agent(handle, called, joins?.title ?: job.trim(), AgentState.Sleeping, now.me, on.first, like?.model ?: on.third, like?.effort ?: Effort.High, "Added just now, and yet to be spoken to")) }
+            return handle
+        }
+    }, first)
 
     override val teamWork = object : TeamWork {
         override suspend fun models(): List<Triple<String, String, String>> = listOf(Triple("Claude Max · work", "opus-5-5", "Opus 5.5"), Triple("Claude Max · work", "sonnet-5", "Sonnet 5"), Triple("ChatGPT Pro", "gpt-sol", "Sol"))
