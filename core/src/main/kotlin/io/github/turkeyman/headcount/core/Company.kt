@@ -8,6 +8,7 @@ import io.github.turkeyman.headcount.core.model.Notice
 import io.github.turkeyman.headcount.core.model.Fullness
 import io.github.turkeyman.headcount.core.model.AgentContext
 import io.github.turkeyman.headcount.core.model.Article
+import io.github.turkeyman.headcount.core.model.ArticleChange
 import io.github.turkeyman.headcount.core.model.LogEntry
 import io.github.turkeyman.headcount.core.model.Memory
 import io.github.turkeyman.headcount.core.model.MemoryText
@@ -110,6 +111,16 @@ interface Company {
     suspend fun proofPicture(run: String): ByteArray?
 
     suspend fun article(slug: String): Article?
+
+    /**
+     * Writes an article: a new one where [slug] is null, else what [change] names of that one. Gives its name.
+     * [expected] is the [Article.version] it was read at; where it is at another by now the company refuses, with the
+     * code "VERSION_CHANGED". An older one does not look.
+     */
+    suspend fun writeArticle(slug: String?, change: ArticleChange, expected: Int?): String
+
+    /** Puts an article away: it no longer turns up in lists and searches. Changing it brings it back. */
+    suspend fun archiveArticle(slug: String)
 
     /**
      * Looks through every article, chat and ticket of the company for [text], and through what was said in the chats

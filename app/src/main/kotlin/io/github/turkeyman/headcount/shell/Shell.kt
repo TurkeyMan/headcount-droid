@@ -79,6 +79,7 @@ import io.github.turkeyman.headcount.core.Company
 import io.github.turkeyman.headcount.core.Reread
 import io.github.turkeyman.headcount.core.serve.RAISE_AGAIN_MS
 import io.github.turkeyman.headcount.core.ticketForm
+import io.github.turkeyman.headcount.core.articleForm
 import io.github.turkeyman.headcount.core.newChatForm
 import io.github.turkeyman.headcount.core.workerForm
 import androidx.compose.runtime.rememberCoroutineScope
@@ -181,6 +182,10 @@ private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, fai
             if (mode == Mode.Chats) {
                 val scope = rememberCoroutineScope()
                 IconButton("plus", "New chat") { workspace.fill(scope, "A chat cannot be started now") { newChatForm(company) { made -> workspace.show(Address.chat(made)) } } }
+            }
+            if (mode == Mode.Knowledge) {
+                val scope = rememberCoroutineScope()
+                IconButton("plus", "New article") { workspace.fill(scope, "An article cannot be written now") { articleForm(company) { made -> workspace.show(Address.article(made)) } } }
             }
             if (mode == Mode.Tickets) {
                 val scope = rememberCoroutineScope()

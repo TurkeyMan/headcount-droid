@@ -7,6 +7,7 @@ import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.AgentContext
 import io.github.turkeyman.headcount.core.model.AgentState
 import io.github.turkeyman.headcount.core.model.Article
+import io.github.turkeyman.headcount.core.model.ArticleChange
 import io.github.turkeyman.headcount.core.model.ArticleSummary
 import io.github.turkeyman.headcount.core.model.AttentionItem
 import io.github.turkeyman.headcount.core.model.AttentionKind
@@ -780,8 +781,28 @@ class LiveCompany private constructor(
     })
 
     override suspend fun article(slug: String): Article? {
-        val a = try { client.query(id, "kb_read", buildJsonObject { put("slug", "kb:$slug") }).obj() } catch (e: ServeRefused) { return null }
-        return Article(ArticleSummary(slug, a.text("title"), a.strings("tags"), ago(a.text("updated_at"))), a.text("body"))
+        // Only the company saying that it has no such article makes it none. One it will not show, or fails to read, is not that.
+        val a = try { client.query(id, "kb_read", buildJsonObject { put("slug", "kb:$slug") }).obj() } catch (e: ServeRefused) { if (e.status == 200 && e.message.orEmpty().startsWith(NO_ARTICLE)) return null else throw e }
+        return Article(ArticleSummary(slug, a.text("title"), a.strings("tags"), ago(a.text("updated_at"))), a.text("body"),
+            a.text("version").toIntOrNull(), a.text("updated_by").removePrefix("@"), a.flag("archived"))
+    }
+
+    override suspend fun writeArticle(slug: String?, change: ArticleChange, expected: Int?): String {
+        // The list of articles is read again on the next round, whatever comes of this.
+        kept.round = 0
+        val written = client.run(id, "kb_write", buildJsonObject {
+            slug?.let { put("slug", "kb:$it") }
+            change.title?.let { put("title", it) }; change.body?.let { put("body", it) }
+            change.tags?.let { tags -> put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } }) }
+            change.note?.let { put("note", it) }
+            if (slug != null && expected != null) put("expected_version", expected)
+        })
+        return (written as? JsonObject)?.text("slug")?.removePrefix("kb:")?.ifEmpty { null } ?: slug ?: throw ServeUnavailable("The company did not name the article it wrote.")
+    }
+
+    override suspend fun archiveArticle(slug: String) {
+        kept.round = 0
+        client.run(id, "kb_archive", buildJsonObject { put("slug", "kb:$slug") })
     }
 
     // ----- words for times -----
@@ -858,6 +879,9 @@ private val REASONS = linkedMapOf("waiting" to "Waiting on someone", "blocked" t
             val first = LiveCompany(client, entry?.id, entry?.name ?: "Headcount", blank, Snapshot(), kept, scope, now, zone).load()
             return LiveCompany(client, entry?.id, entry?.name ?: "Headcount", first.person(handle) ?: blank, first, kept, scope, now, zone)
         }
+
+        /** How the company begins its answer where it has no article of the name asked for. */
+        private const val NO_ARTICLE = "No such knowledge base article"
 
         internal fun words(d: Duration): String {
             val m = d.toMinutes().coerceAtLeast(0)

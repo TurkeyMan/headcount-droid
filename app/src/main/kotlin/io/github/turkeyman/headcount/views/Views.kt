@@ -100,6 +100,7 @@ import io.github.turkeyman.headcount.core.model.Tone
 import io.github.turkeyman.headcount.core.model.tone
 import io.github.turkeyman.headcount.core.model.words
 import io.github.turkeyman.headcount.Workspace
+import io.github.turkeyman.headcount.core.articleForm
 import io.github.turkeyman.headcount.theme.Dim
 import io.github.turkeyman.headcount.theme.Hc
 import io.github.turkeyman.headcount.ui.Avatar
@@ -145,9 +146,9 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
             IconButton("back", "Back") { workspace.back() }
             Column(Modifier.weight(1f)) {
                 // A decision that has been answered is no longer in the company's picture; its view says so rather than "not found".
-                // So is a ticket the company no longer lists, such as one that is done.
-                val answered = described.kind == null && (address.kind == Address.Kind.Decision || address.kind == Address.Kind.Ticket)
-                T(if (answered) address.id else if (described.kind == Address.Kind.Chat) described.title else described.short, Modifier.semantics { heading() }, Hc.type.strong)
+                // So is a ticket the company no longer lists, such as one that is done, and an article that is archived.
+                val answered = described.kind == null && (address.kind == Address.Kind.Decision || address.kind == Address.Kind.Ticket || address.kind == Address.Kind.Article)
+                T(if (answered && address.kind == Address.Kind.Article) "kb:${address.id}" else if (answered) address.id else if (described.kind == Address.Kind.Chat) described.title else described.short, Modifier.semantics { heading() }, Hc.type.strong)
                 (if (!answered) described.subtitle else if (address.kind == Address.Kind.Decision) "Answered" else null)?.let { T(it, style = Hc.type.tiny, color = c.ink3) }
             }
             IconButton("search", "Find in this view") { find = if (find == null) Find() else null }
@@ -163,12 +164,13 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
         find?.let { FindBar(it) { find = null } }
         CompositionLocalProvider(LocalFind provides find) {
             Box(Modifier.weight(1f)) {
-                // A ticket just made is not in the company's picture until that is next read, and is shown all the same.
-                when (described.kind ?: address.kind.takeIf { it == Address.Kind.Ticket }) {
+                // A ticket or an article just made is not in the company's picture until that is next read, and is shown all
+                // the same. So is an article that was archived: it is in no list, and can still be read and brought back.
+                when (described.kind ?: address.kind.takeIf { it == Address.Kind.Ticket || it == Address.Kind.Article }) {
                     Address.Kind.Chat -> ChatView(company, now, address, described.person, workspace, open)
                     Address.Kind.Ticket -> TicketView(company, address.id, workspace, open)
                     Address.Kind.Decision -> now.decisions.firstOrNull { it.id == address.id }?.let { DecisionView(company, now, it, workspace, open) }
-                    Address.Kind.Article -> ArticleView(company, address.id, open)
+                    Address.Kind.Article -> ArticleView(company, address, workspace, open)
                     Address.Kind.Pull -> PullView(now, address.id, open)
                     Address.Kind.Stopped -> StoppedView(company, open)
                     Address.Kind.Cost -> CostView(company, address.id, open)
@@ -830,14 +832,32 @@ private fun ProofRow(company: Company, run: ProofRun, onPicture: () -> Unit) {
 // ----------------------------------------------------------------------------------------------- article and pull
 
 @Composable
-private fun ArticleView(company: Company, slug: String, open: (Address) -> Unit) {
+private fun ArticleView(company: Company, address: Address, workspace: Workspace, open: (Address) -> Unit) {
     val c = Hc.colors
-    val loaded by produceState<Article?>(null, slug) { value = company.article(slug) }
-    val article = loaded ?: return
+    val scope = rememberCoroutineScope()
+    val slug = address.id
+    // The article is read again once a form has changed something, so that what was written is what is seen.
+    // What came of reading it is kept beside it: one that the company does not have is said to be missing, and one
+    // that could not be read is said to be that, and stays as it was last read where it was.
+    var read by remember(slug) { mutableStateOf<Pair<Article?, String?>?>(null) }
+    LaunchedEffect(slug, workspace.changes) {
+        read = try { company.article(slug) to null } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { read?.first to (e.message ?: "The company does not answer.") }
+    }
+    val failed = read?.second
+    val article = read?.first ?: run {
+        if (failed != null) Column(Modifier.fillMaxSize().padding(Dim.pad)) { T("Could not read this article: $failed", color = c.ink2, lines = 6) } else if (read != null) Missing(address)
+        return
+    }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         T("kb:" + article.summary.slug, style = Hc.type.mono, color = c.ink3)
         T(article.summary.title, style = Hc.type.large, lines = 4)
-        T(article.summary.tags.joinToString("  ") { "#$it" } + "  ·  updated " + article.summary.updated, style = Hc.type.small, color = c.ink2)
+        T(article.summary.tags.joinToString("  ") { "#$it" } + "  ·  updated " + article.summary.updated + if (article.by.isEmpty()) "" else " by @${article.by}", style = Hc.type.small, color = c.ink2)
+        failed?.let { Callout(Tone.Failed) { T("Could not read this article again: $it", lines = 6) } }
+        if (article.archived) Callout(Tone.Waiting) {
+            T("Archived", style = Hc.type.strong)
+            T("It no longer turns up in lists and searches. Changing it brings it back.", style = Hc.type.small, color = c.ink2, lines = 3)
+        }
+        Button("Change…") { workspace.fill(scope, "This article cannot be changed now") { articleForm(company, slug) } }
         Line()
         Markdown(article.body, open)
     }

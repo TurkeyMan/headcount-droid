@@ -347,8 +347,14 @@ data class TicketLink(val id: String, val title: String, val status: String)
 data class ReviewRound(val round: Int, val reviewer: String, val verdict: String, val at: String, val note: String, val findings: List<String>, val criteria: List<String>)
 
 data class ArticleSummary(val slug: String, val title: String, val tags: List<String>, val updated: String)
-/** [body] is Markdown. */
-data class Article(val summary: ArticleSummary, val body: String)
+/**
+ * [body] is Markdown. [version] counts its changes, [by] is who made the last, and one that is [archived] no longer
+ * turns up in lists and searches. A company that does not count versions gives none.
+ */
+data class Article(val summary: ArticleSummary, val body: String, val version: Int? = null, val by: String = "", val archived: Boolean = false)
+
+/** What to write of an article: each part that is to change, and null for what stays. [note] is a line for its history. */
+data class ArticleChange(val title: String? = null, val body: String? = null, val tags: List<String>? = null, val note: String? = null)
 
 data class Pull(val id: String, val title: String, val ticket: String?, val state: String, val author: String)
 
