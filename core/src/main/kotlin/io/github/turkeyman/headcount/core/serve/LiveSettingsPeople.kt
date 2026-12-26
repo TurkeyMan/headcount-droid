@@ -100,6 +100,8 @@ internal fun peoplePages(client: ServeClient, company: String?, zone: java.time.
         val holders = role.words("occupants").map { it.removePrefix("@") }
         val others = staff().filter { it.text("handle") !in holders }.map { it.text("handle") to "${it.text("display").ifEmpty { it.text("name") }} (@${it.text("handle")})" }
         val held = heldBy(role, all)
+        // The accounts say which models there are to add. Where they cannot be read, none is offered, and that is said.
+        val accounts = try { offeredAccounts(client.read(company, "accounts")) } catch (e: ServeRefused) { null } catch (e: ServeUnavailable) { null }
         // What becomes of waiting work when the role's account runs out. A role that says nothing of it waits.
         val out = role.text("exhaustion_migration").ifEmpty { "off" }
         // Which role this is, as the company numbers them. Without it a delete could fall on another that has come to have its name.
@@ -135,9 +137,7 @@ internal fun peoplePages(client: ServeClient, company: String?, zone: java.time.
                 null
             })),
             Section("What its holders run on", "A new session of this role starts on one of these that has room. With none listed, each account offers its usual model. A person's own choice, made from their badge, comes first.",
-                listOf(Field.Table("Models it may use", role.list("worker_model_pairs").map { Row(it.text("account_id") + "|" + it.text("model"), it.text("model"), listOfNotNull("On " + it.text("account"), it.text("effort").ifEmpty { null }?.let { e -> "Effort $e" })) },
-                    empty = "None listed: each account offers its usual model."),
-                    Field.Info("Changing the models", "Not from here", "Changed in the desk client"),
+                roleModels(role, accounts) { change -> client.run(company, "position_define", JsonObject(mapOf<String, JsonElement>("slug" to JsonPrimitive(slug)) + change)) } + listOf(
                     Field.Form("When its account runs out", listOf(Input.Choice("exhaustion_migration", "Work that is waiting", RUN_OUT + listOfNotNull((out to out).takeIf { RUN_OUT.none { known -> known.first == out } }), out,
                         "What happens to work that is waiting."))) { made ->
                         made["exhaustion_migration"]?.takeIf { it != out }?.let { client.run(company, "position_define", buildJsonObject { put("slug", slug); put("exhaustion_migration", it) }) }
