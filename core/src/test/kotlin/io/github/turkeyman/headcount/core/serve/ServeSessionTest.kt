@@ -75,6 +75,26 @@ class ServeSessionTest {
         server.enqueue(MockResponse().setResponseCode(404).setHeader("Content-Type", "application/json").setBody("""{"error":"Not found"}"""))
         assertEquals(404, runBlocking { session().call("/api/ticket/T-9") }.status)
     }
+    @Test fun `a proxy's own word that the server says nothing is no answer, and what Serve says with the same status is an answer`() {
+        // One behind a proxy that says so for it, with a page of its own; from 520 on they are Cloudflare's.
+        for (status in listOf(502, 503, 504, 520, 521, 522, 523, 524)) {
+            server.enqueue(MockResponse().setResponseCode(status).setHeader("Content-Type", "text/html").setBody("<!doctype html><title>error</title>"))
+            val none = assertThrows(ServeUnavailable::class.java) { runBlocking { session().signIn("manu", "secret", false) } }
+            assertEquals("$status", "Serve at ${session().origin} gave no answer.", none.message)
+            server.enqueue(MockResponse().setResponseCode(status))
+            assertThrows(ServeUnavailable::class.java) { runBlocking { session().call("/api/state") } }
+        }
+        // An answer that names no reason in words is no more Serve's than a page is.
+        for (said in listOf("""{"error":null}""", """{"error":"  "}""", """{"error":{"code":503}}""", """{"error":503}""", """{"message":"Busy"}""", """["error"]""")) {
+            server.enqueue(MockResponse().setResponseCode(503).setBody(said))
+            assertThrows(said, ServeUnavailable::class.java) { runBlocking { session().call("/api/state") } }
+        }
+        // Serve's own refusal with such a status is told as it is, and so is any other failure with a page.
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"Busy"}"""))
+        assertEquals(503, runBlocking { session().call("/api/state") }.status)
+        server.enqueue(MockResponse().setResponseCode(500).setHeader("Content-Type", "text/html").setBody("<p>Oops</p>"))
+        assertEquals(500, runBlocking { session().call("/api/state") }.status)
+    }
     @Test fun `a bare name leads to the Serve it publishes, and an address with a scheme or a port is kept as typed`() = runBlocking {
         val asked = mutableListOf<String>()
         suspend fun find(typed: String, says: String?) = ServeAddress.find(typed) { origin -> asked += origin; says }

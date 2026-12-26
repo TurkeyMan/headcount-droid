@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -175,12 +176,21 @@ class ServeSession(
         // the connection for it, that silence is an empty "not found" of no kind, which is no answer either. A real
         // "not found" from Serve says so in words.
         if (reply.status == 404 && reply.bytes.isEmpty() && reply.header("content-type") == null) throw ServeUnavailable("Serve at $origin gave no answer.")
+        // Behind a proxy the same silence comes as the proxy's own word that the server says nothing, with a page of
+        // the proxy's; from 520 on they are Cloudflare's. What Serve itself answers with such a status says why in its own way.
+        if (reply.status in PROXY_SILENCE && !saysWhy(reply)) throw ServeUnavailable("Serve at $origin gave no answer.")
         return reply
     }
+
+    /** Whether a refusal is in Serve's own words: an object that names an error. */
+    private fun saysWhy(reply: ServeReply): Boolean = try { ((json.parseToJsonElement(reply.body) as? JsonObject)?.get("error") as? JsonPrimitive)?.takeIf { it.isString }?.content.isNullOrBlank().not() } catch (_: Exception) { false }
 
     private fun errorText(reply: ServeReply): String =
         try { (json.parseToJsonElement(reply.body) as JsonObject)["error"]!!.jsonPrimitive.content } catch (_: Exception) { "HTTP ${reply.status}" }
 }
+
+/** The statuses by which a proxy says that the server behind it gave no answer. */
+private val PROXY_SILENCE = setOf(502, 503, 504, 520, 521, 522, 523, 524)
 
 /**
  * What is posted, written once. Left to itself the client sends a request again when the connection fails under it,
