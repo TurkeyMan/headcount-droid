@@ -153,6 +153,8 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
         }
         pages.firstOrNull { it.id == pageId }?.let { page -> SettingsPageScreen(page, workspace) { pageId = null } }
         workspace.form?.let { form -> FormScreen(form) { done -> workspace.formDone(done) } }
+        // The agent that was added is met in its chat.
+        workspace.hiring?.let { form -> HireScreen(form, onAdded = { handle -> workspace.hiring = null; workspace.show(Address.chatWith(handle)) }) { workspace.hiring = null } }
         adding?.let { form -> NewCompanyScreen(form, onMade = { made -> adding = null; over = Over.None; onMade(made) }) { adding = null } }
         workspace.refused?.let { (what, why) ->
             Sheet(what, { workspace.refused = null }) { T(why, Modifier.padding(Dim.pad), lines = 8) }
