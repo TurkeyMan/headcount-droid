@@ -8,6 +8,7 @@ package io.github.turkeyman.headcount.core.serve
 import io.github.turkeyman.headcount.core.settings.Field
 import io.github.turkeyman.headcount.core.settings.Input
 import io.github.turkeyman.headcount.core.settings.Row
+import io.github.turkeyman.headcount.core.settings.RowAction
 import io.github.turkeyman.headcount.core.settings.Section
 import io.github.turkeyman.headcount.core.settings.SettingsPage
 import kotlinx.serialization.json.JsonArray
@@ -63,14 +64,41 @@ private fun forgeName(one: JsonObject): String = when {
 }
 private fun reaches(one: JsonObject): String = one.list("repositories").size.let { if (it == 0) "no repositories" else if (it == 1) "1 repository" else "$it repositories" }
 
-/** The pages of roles, people, GitHub, guidance and review criteria. */
-internal fun peoplePages(client: ServeClient, company: String?): List<SettingsPage> {
+/** The day a role is held until, where it is not held for good. */
+private val UNTIL = Input.Text("until", "Until, if not for good", "A day, as 2027-01-31. Left empty, it is for good.")
+
+/** The end of [day] in [zone] as Serve takes it, or null for no day. Throws where [day] is not one. */
+internal fun lasting(day: String?, zone: java.time.ZoneId): String? {
+    val said = day.orEmpty().trim().ifEmpty { return null }
+    val parsed = try { java.time.LocalDate.parse(said) } catch (_: java.time.format.DateTimeParseException) { throw IllegalArgumentException("Give the day as 2027-01-31, or leave it empty.") }
+    return parsed.atTime(23, 59, 59).atZone(zone).toInstant().toString()
+}
+
+/** What keeps [role] from being deleted, or null: those who hold it, or else the roles of [all] that answer to it. */
+internal fun heldBy(role: JsonObject, all: List<JsonObject>): String? {
+    val holders = role.words("occupants")
+    val under = all.filter { it.text("reports_to") == role.text("slug") }.map { it.text("title") }
+    return if (holders.isNotEmpty()) "First take it from everyone who holds it: ${holders.joinToString(", ")}." else if (under.isNotEmpty()) "First let ${under.joinToString(", ")} answer to another role." else null
+}
+
+/** The pages of roles, people, GitHub, guidance and review criteria. A day is the day of [zone]. */
+internal fun peoplePages(client: ServeClient, company: String?, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): List<SettingsPage> {
     suspend fun roles(): List<JsonObject> = client.read(company, "positions").list("positions")
     suspend fun staff(): List<JsonObject> = (client.read(company, "state") as? JsonObject).list("staff").filter { it.text("status") != "retired" }
+    suspend fun give(handle: String, role: String, until: String?) {
+        client.run(company, "seat_assign", buildJsonObject { put("handle", handle); put("position", role); lasting(until, zone)?.let { put("until", it) } })
+    }
+    suspend fun take(handle: String, role: String) { client.run(company, "seat_assign", buildJsonObject { put("handle", handle); put("position", role); put("remove", true) }) }
+    val takeAway = "Take this role from them?"
 
     fun rolePage(slug: String, title: String): SettingsPage = SettingsPage("role:$slug", "Company", title, "A role: what it is for, who it answers to and what its holders are told.") {
         val all = roles()
         val role = all.firstOrNull { it.text("slug") == slug } ?: throw ServeRefused("That role is no longer listed.", 404)
+        val holders = role.words("occupants").map { it.removePrefix("@") }
+        val others = staff().filter { it.text("handle") !in holders }.map { it.text("handle") to "${it.text("display").ifEmpty { it.text("name") }} (@${it.text("handle")})" }
+        val held = heldBy(role, all)
+        // Which role this is, as the company numbers them. Without it a delete could fall on another that has come to have its name.
+        val number = (role["id"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()?.takeIf { it > 0 }
         listOf(
             Section(fields = listOf(
                 Field.Form("The role", listOf(
@@ -84,11 +112,17 @@ internal fun peoplePages(client: ServeClient, company: String?): List<SettingsPa
                     })
                     null
                 },
-                Field.Table("Held by", role.words("occupants").map { Row(it, it) }, empty = "Vacant.",
-                    add = Field.Form("Add a person", listOf(Input.Text("name", "Name"), Input.Choice("kind", "Is", listOf("agent" to "an agent", "human" to "a person"), "agent")), submit = "Add") { made ->
+                Field.Table("Held by", holders.map { Row(it, "@$it") }, empty = "Vacant.",
+                    actions = listOf(RowAction("Take away", danger = true, confirm = takeAway) { row -> take(row.id, slug) }),
+                    // Where everyone holds it already there is no one to give it to, and that is said in place of the form.
+                    add = if (others.isEmpty()) null else Field.Form("Give it to someone", listOf(Input.Choice("handle", "Who", others, others.first().first), UNTIL), submit = "Give") { made ->
+                        give(made["handle"].orEmpty().ifEmpty { others.first().first }, slug, made["until"])
+                        null
+                    },
+                    more = listOf(Field.Form("Add a person", listOf(Input.Text("name", "Name"), Input.Choice("kind", "Is", listOf("agent" to "an agent", "human" to "a person"), "agent")), submit = "Add") { made ->
                         client.run(company, "staff_hire", buildJsonObject { put("handle", shortName(made["name"].orEmpty(), "name")); put("name", made["name"].orEmpty().trim()); put("kind", made["kind"].orEmpty().ifEmpty { "agent" }); put("position", slug) })
                         null
-                    }))),
+                    }))) + listOfNotNull(if (others.isEmpty()) Field.Info("Give it to someone", "Everyone has this role.") else null)),
             Section("What it does", fields = listOf(Field.Form("What its holders are told", listOf(
                 Input.Text("description", "Answerable for", "One or two sentences. Others read this to know who to ask.", role.text("description"), long = true),
                 Input.Text("role_prompt", "Standing guidance", "Given to every holder before their first turn.", role.text("role_prompt"), long = true))) { made ->
@@ -99,16 +133,38 @@ internal fun peoplePages(client: ServeClient, company: String?): List<SettingsPa
                 listOf(Field.Table("Models it may use", role.list("worker_model_pairs").map { Row(it.text("account_id") + "|" + it.text("model"), it.text("model"), listOfNotNull("On " + it.text("account"), it.text("effort").ifEmpty { null }?.let { e -> "Effort $e" })) },
                     empty = "None listed: each account offers its usual model."),
                     Field.Info("When its account runs out", mapOf("swap" to "Move the session to another of these", "handover" to "Start afresh on another, from a brief")[role.text("exhaustion_migration")] ?: "Wait for the account",
-                        "Changed in the desk client"))))
+                        "Changed in the desk client"))),
+            Section("Copying and deleting", fields = listOf(
+                Field.Form("Copy this role", listOf(Input.Text("name", "Title", value = role.text("title") + " (copy)")), submit = "Copy",
+                    about = "The copy has the same settings, and neither its holders nor its memories. Folders are copied only by a person, and shell access only by one who may give it.",
+                    shut = true, opens = { made -> made["name"].orEmpty().let { rolePage(shortName(it, "title"), it.trim()) } }) { made ->
+                    client.run(company, "position_clone", buildJsonObject { put("source", slug); put("slug", shortName(made["name"].orEmpty(), "title")); put("title", made["name"].orEmpty().trim()) })
+                    null
+                },
+                // One that somebody holds, or that another answers to, says what stands in the way and cannot be deleted.
+                if (held != null) Field.Info("Delete this role", held)
+                else if (number == null) Field.Info("Delete this role", "Not from here", "This server does not say which role this is, so it cannot be told from another of its name")
+                else Field.Action("Delete this role", "Those who held it, their sessions and tickets stay on record.", danger = true, confirm = "Delete ${role.text("title")} for good?", leaves = true) {
+                    // Only the role that was shown is deleted, not another that has come to have its name.
+                    client.run(company, "position_delete", buildJsonObject { put("slug", slug); put("expected_position_id", number) })
+                })))
     }
 
     fun personPage(handle: String, name: String): SettingsPage = SettingsPage("person:$handle", "Company", name, "One of the company: what is said of them, and for an agent what it may use.") {
         val person = client.read(company, "staff/$handle") as? JsonObject ?: throw ServeRefused("That person is no longer listed.", 404)
         // The folders are Serve's to show: it keeps them from anyone but a person who manages, and only an agent has any.
         val folders = if (person.text("kind") != "agent") null else try { client.read(company, "staff/$handle/workdirs") as? JsonObject } catch (_: ServeRefused) { null }
+        val own = person.list("positions")
+        val rest = roles().filter { role -> own.none { it.text("slug") == role.text("slug") } }.map { it.text("slug") to it.text("title") }
         buildList {
-            add(Section(fields = listOf(
-                Field.Info("Role", person.list("positions").joinToString(", ") { it.text("title") }.ifEmpty { "None" }),
+            add(Section(fields = listOfNotNull(
+                Field.Table("Roles", own.map { Row(it.text("slug"), it.text("title")) }, empty = "None.",
+                    actions = listOf(RowAction("Take away", danger = true, confirm = takeAway) { row -> take(handle, row.id) }),
+                    add = if (rest.isEmpty()) null else Field.Form("Give a role", listOf(Input.Choice("position", "Role", rest, rest.first().first), UNTIL), submit = "Give") { made ->
+                        give(handle, made["position"].orEmpty().ifEmpty { rest.first().first }, made["until"])
+                        null
+                    }),
+                if (rest.isEmpty()) Field.Info("Give a role", "${person.text("name")} has every role.") else null,
                 Field.Form("What is said of them", listOf(
                     Input.Text("name", "Name", value = person.text("name")),
                     Input.Text("expertise", "Knows about", "Words others can search to find who to ask, with commas between.", person.words("expertise").joinToString(", ")),

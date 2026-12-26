@@ -18,18 +18,18 @@ sealed interface Field {
     data class Info(val label: String, val value: String, val note: String = "") : Field
 
     /**
-     * A list of things of one kind. Each [RowAction] is offered for every row, and [add] makes a new one. Where a
-     * thing has settings of its own, [page] gives the page for it, opened from its row.
+     * A list of things of one kind. Each [RowAction] is offered for every row, and [add] makes a new one; [more] are
+     * other ways to add one. Where a thing has settings of its own, [page] gives the page for it, opened from its row.
      */
     class Table(val label: String, val rows: List<Row>, val actions: List<RowAction> = emptyList(), val add: Form? = null, val empty: String = "None.",
-        val page: ((Row) -> SettingsPage)? = null) : Field
+        val page: ((Row) -> SettingsPage)? = null, val more: List<Form> = emptyList()) : Field
 
     /**
      * Something to do at once, said by [label]; [help] says what it does. One with [confirm] asks first, in those words.
      * Where what is asked depends on how things stand at that moment, [asks] gives the words when the person is asked,
-     * and [confirm] is not shown.
+     * and [confirm] is not shown. One that [leaves] does away with what the page shows, so the page is left once it is done.
      */
-    class Action(val label: String, val help: String = "", val danger: Boolean = false, val confirm: String? = null, val asks: (suspend () -> String)? = null, val run: suspend () -> Unit) : Field
+    class Action(val label: String, val help: String = "", val danger: Boolean = false, val confirm: String? = null, val asks: (suspend () -> String)? = null, val leaves: Boolean = false, val run: suspend () -> Unit) : Field
 
     /**
      * Values to fill in and send. [run] is given what was filled in, by the key of each input, and throws with the
@@ -38,8 +38,13 @@ sealed interface Field {
      *
      * What is seldom filled in stands in [folds], each behind a line that unfolds. [other] is something else to do
      * in place of sending the form, such as removing what the form changes.
+     *
+     * A form that is [shut] makes something new, and stays behind a button of its name until it is asked for, as one
+     * that adds to a table does. Where what it makes has a page of its own, [opens] gives that page from what was
+     * sent, and it is opened once the thing is made.
      */
     class Form(val label: String, val inputs: List<Input>, val submit: String = "Save", val about: String = "", val folds: List<Fold> = emptyList(), val other: Action? = null,
+        val shut: Boolean = false, val opens: ((Map<String, String>) -> SettingsPage)? = null,
         val run: suspend (Map<String, String>) -> String?) : Field {
         /** Every input, folded or not. */
         val all: List<Input> get() = inputs + folds.flatMap { it.inputs }
