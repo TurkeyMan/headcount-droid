@@ -96,7 +96,8 @@ interface TeamWork {
     suspend fun start(position: String, ticket: String?, brief: String, account: String?, model: String?, effort: String?): String?
 }
 
-private val EFFORTS = listOf("minimal", "low", "medium", "high", "xhigh", "max")
+/** How hard a model may be asked to think, the least first. */
+internal val EFFORTS = listOf("minimal", "low", "medium", "high", "xhigh", "max")
 
 /** Whether [person]'s work can be handed to another from here: only one from a pool who is at work. A standing role is given to another in the settings. */
 fun handsOver(company: Company, person: Person): Boolean = person.live && person.pool != null && pauseWays(company, person).isNotEmpty()
