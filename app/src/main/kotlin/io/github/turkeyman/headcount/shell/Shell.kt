@@ -51,6 +51,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import io.github.turkeyman.headcount.core.FIND_LEAST
 import io.github.turkeyman.headcount.core.FIND_WAIT_MS
 import io.github.turkeyman.headcount.core.Further
@@ -132,6 +133,14 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
     // Where changes of the settings were left unsaved as the app was closed, that page opens again with them.
     // The form that adds a company, while it is open.
     var adding by remember(company) { mutableStateOf<NewCompany?>(null) }
+    // What a page of settings has to tell without being opened is read as the company opens, and every so often after.
+    val telling = remember(pages) { pages.filter { it.news != null } }
+    val news = telling.mapNotNull { page ->
+        key(page.id) {
+            LaunchedEffect(page) { while (true) { page.news!!.look(); delay(page.news!!.every) } }
+            page.news!!.says.collectAsStateWithLifecycle().value
+        }
+    }
     var pageId by rememberSaveable(company) { mutableStateOf(workspace.drafts.keys.firstNotNullOfOrNull(Unsaved::rootOf)?.takeIf { left -> pages.any { it.id == left } }) }
 
     // Back puts away what is on top first, then retraces through the views, and only then leaves the app.
@@ -140,7 +149,7 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
     }
 
     Box(Modifier.fillMaxSize().background(Hc.colors.panel)) {
-        if (showing == null) Navigator(company, now, workspace, failed, onSearch = { over = Over.Search }, onLimits = { over = Over.Limits }, onSettings = { over = Over.Settings }, onFull = { pageId = "running" })
+        if (showing == null) Navigator(company, now, workspace, failed, news, onSearch = { over = Over.Search }, onLimits = { over = Over.Limits }, onSettings = { over = Over.Settings }, onFull = { pageId = "running" })
         else ViewScreen(company, now, showing, workspace, onViews = { over = Over.Views })
 
         when (over) {
@@ -161,7 +170,7 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
 }
 
 @Composable
-private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, failed: String?, onSearch: () -> Unit, onLimits: () -> Unit, onSettings: () -> Unit, onFull: () -> Unit) {
+private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, failed: String?, news: List<String>, onSearch: () -> Unit, onLimits: () -> Unit, onSettings: () -> Unit, onFull: () -> Unit) {
     val c = Hc.colors
     val mode = workspace.mode
     Column(Modifier.fillMaxSize()) {
@@ -192,7 +201,11 @@ private fun Navigator(company: Company, now: Snapshot, workspace: Workspace, fai
                 IconButton("plus", "New ticket") { workspace.fill(scope, "A ticket cannot be made now") { ticketForm(company, null) { made -> workspace.show(Address.ticket(made)) } } }
             }
             IconButton("search", "Search or jump to", onTap = onSearch)
-            IconButton("settings", "Settings", onTap = onSettings)
+            // What the settings have to tell is marked on the way to them, and said to whoever cannot see the mark.
+            Box {
+                IconButton("settings", (listOf("Settings") + news).joinToString(". "), onTap = onSettings)
+                if (news.isNotEmpty()) Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 9.dp).size(7.dp).background(c.accent))
+            }
         }
         Line(strong = true)
 
