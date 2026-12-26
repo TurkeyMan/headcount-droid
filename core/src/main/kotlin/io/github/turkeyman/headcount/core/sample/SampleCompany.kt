@@ -24,6 +24,7 @@ import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.AgentState
 import io.github.turkeyman.headcount.core.model.Article
 import io.github.turkeyman.headcount.core.model.ArticleChange
+import io.github.turkeyman.headcount.core.model.ArticleVersion
 import io.github.turkeyman.headcount.core.model.ArticleSummary
 import io.github.turkeyman.headcount.core.model.AttentionItem
 import io.github.turkeyman.headcount.core.model.AttentionKind
@@ -332,13 +333,17 @@ class SampleCompany : Company {
 
     // What was rewritten in the sample, by its name; an article that was not is made up as it is read.
     private val rewritten = mutableMapOf<String, Article>()
+    // How each read before it was rewritten, oldest first.
+    private val earlier = mutableMapOf<String, List<Article>>()
 
     override suspend fun writeArticle(slug: String?, change: ArticleChange, expected: Int?): String {
         val was = slug?.let { article(it) }
         if (was != null && expected != null && was.version != expected) throw ServeRefused("The article is no longer at that version.", 409, "VERSION_CHANGED")
         val name = slug ?: change.title.orEmpty().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "article" }
         val summary = ArticleSummary(name, change.title ?: was?.summary?.title.orEmpty(), change.tags ?: was?.summary?.tags.orEmpty(), "just now")
+        if (was != null) earlier[name] = earlier[name].orEmpty() + was
         rewritten[name] = Article(summary, change.body ?: was?.body.orEmpty(), (was?.version ?: 0) + 1, me.handle)
+        lines[name] = lines[name].orEmpty() + ((was?.version ?: 0) + 1 to change.note.orEmpty())
         state.update { now -> now.copy(articles = listOf(summary) + now.articles.filter { it.slug != name }) }
         return name
     }
@@ -348,7 +353,17 @@ class SampleCompany : Company {
         state.update { now -> now.copy(articles = now.articles.filter { it.slug != slug }) }
     }
 
-    override suspend fun article(slug: String): Article? = rewritten[slug] ?: state.value.articles.firstOrNull { it.slug == slug }?.let {
+    // The line left with each version written here, by the article's name and the version's number.
+    private val lines = mutableMapOf<String, Map<Int, String>>()
+
+    override suspend fun articleVersions(slug: String): List<ArticleVersion> {
+        val now = article(slug) ?: throw ServeRefused("No such article.", 200)
+        return (earlier[slug].orEmpty() + now).map { ArticleVersion(it.version ?: 1, it.by, it.summary.updated, it.version?.let { v -> lines[slug]?.get(v) }.orEmpty()) }.sortedByDescending { it.version }
+    }
+
+    override suspend fun article(slug: String, version: Int?): Article? = if (version != null) (earlier[slug].orEmpty() + listOfNotNull(latest(slug))).firstOrNull { it.version == version } else latest(slug)
+
+    private fun latest(slug: String): Article? = rewritten[slug] ?: state.value.articles.firstOrNull { it.slug == slug }?.let {
         Article(it, listOf("## Summary", "A sample article. The real one is read from the company's knowledge base.",
             "## Related", "See T-428 for the redesign and ask @steve about the client core.",
             "- **Core**: everything that is not interface\n- *Interface*: what is drawn, and `nothing else`",

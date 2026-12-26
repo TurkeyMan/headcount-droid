@@ -38,6 +38,7 @@ import io.github.turkeyman.headcount.core.codeForm
 import io.github.turkeyman.headcount.core.finishForm
 import io.github.turkeyman.headcount.core.itemForm
 import io.github.turkeyman.headcount.core.moveTicket
+import io.github.turkeyman.headcount.core.ArticleReading
 import io.github.turkeyman.headcount.core.Company
 import io.github.turkeyman.headcount.core.TicketWork
 import io.github.turkeyman.headcount.core.othersWork
@@ -101,6 +102,8 @@ class LiveCompanyTest {
     @Volatile private var noWeeks = false
     // The article on deploying as the company holds it now: its version, who wrote that, and whether it is archived.
     @Volatile private var deploy = Triple(3, "@morgan", false)
+    // What the company answers when asked for that article's versions.
+    @Volatile private var history = """{"ok":true,"result":[{"version":2,"author":"@riley","note":"","created_at":"2026-01-01T09:00:00Z"},{"version":3,"author":"@morgan","note":"Waiting added","created_at":"2026-01-01T10:00:00Z"},{"version":1,"author":"@ada","note":"First","created_at":"2025-12-31T12:00:00Z"}]}"""
     // The role's memory as the company holds it now; null once it is deleted.
     private val ROLE_NOTE = """{"key":"k2","value":"All of two","summary":"Two","updated_at":"2026-01-01T10:00:00Z","updated_by":"@morgan"}"""
     @Volatile private var k2: String? = ROLE_NOTE
@@ -240,6 +243,14 @@ class LiveCompanyTest {
                         if (tool == "kb_read" && "kb:private" in posted.last().second) return MockResponse().setResponseCode(403).setBody("""{"error":"Not yours to read."}""")
                         if (tool == "kb_read" && "kb:odd" in posted.last().second) return ok("""{"ok":false,"error":"The knowledge base is being moved."}""")
                         if (tool == "kb_read" && "kb:unnumbered" in posted.last().second) return ok("""{"ok":true,"result":{"slug":"kb:unnumbered","title":"Unnumbered","body":"Text.","tags":[],"updated_at":"2026-01-01T10:00:00Z","updated_by":"@morgan","version":"three"}}""")
+                        if (tool == "kb_read" && "\"version\":2" in posted.last().second) return ok("""{"ok":true,"result":{"slug":"kb:deploy","title":"Deploying, before","body":"Push, then hope.","tags":["ops","ship"],"updated_at":"2026-01-01T10:00:00Z","updated_by":"${deploy.second}","version":2,"latest_version":${deploy.first},"archived":${deploy.third}}}""")
+                        if (tool == "kb_read" && "\"version\":1" in posted.last().second) return ok("""{"ok":false,"error":"kb:deploy has no version 1"}""")
+                        if (tool == "kb_read" && "\"version\":9" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                        // Answers that are not the version asked for: the article as it is now, nothing at all, and one without its text.
+                        if (tool == "kb_read" && "\"version\":5" in posted.last().second) return ok("""{"ok":true,"result":{"slug":"kb:deploy","title":"Deploying","body":"Push, then wait.","tags":[],"updated_at":"2026-01-01T10:00:00Z","updated_by":"@morgan","version":${deploy.first}}}""")
+                        if (tool == "kb_read" && "\"version\":6" in posted.last().second) return ok("""{"ok":true,"result":{}}""")
+                        if (tool == "kb_read" && "\"version\":7" in posted.last().second) return ok("""{"ok":true,"result":{"slug":"kb:deploy","title":"Deploying","version":7}}""")
+                        if (tool == "kb_history") return ok(history)
                         if (tool == "kb_read") return if ("kb:gone" in posted.last().second) ok("""{"ok":false,"error":"No such knowledge base article: kb:gone"}""")
                             else ok("""{"ok":true,"result":{"slug":"kb:deploy","title":"Deploying","body":"Push, then wait.","tags":["ops","ship"],"updated_at":"2026-01-01T10:00:00Z","updated_by":"${deploy.second}","version":${deploy.first},"archived":${deploy.third}}}""")
                         if (tool == "kb_write" && "\"lost\"" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
@@ -1179,6 +1190,80 @@ class LiveCompanyTest {
         assertEquals("The company did not say which version of this article it is at, so it cannot be changed from here.", refused.message)
         assertEquals(emptyList<String>(), posted.filter { it.first != "kb_read" }.map { it.second })
         Unit
+    }
+
+    @Test fun `an article's earlier versions are listed newest first, and one is read in its place until the latest is gone back to`() = runBlocking {
+        val company = open()
+        val reading = ArticleReading(company, "deploy")
+        assertEquals(ArticleReading.State(), reading.state.value)
+        reading.read()
+        assertEquals(listOf(true, 3, true), reading.state.value.let { listOf(it.read, it.now!!.version, it.earlier) })
+        // The company lists them in what order it likes; the newest is the article as it is now, and is asked for as that.
+        assertEquals(listOf(null to ("Version 3 · as it is now" to "@morgan · 2 h ago · Waiting added"), 2 to ("Version 2" to "@riley · 3 h ago"), 1 to ("Version 1" to "@ada · 24 h ago · First")), reading.versions())
+        posted.clear()
+        reading.look(2)
+        assertEquals(listOf("kb_read" to """{"slug":"kb:deploy","version":2}"""), posted.toList())
+        val old = reading.state.value
+        assertEquals(listOf(2, "Deploying, before", "Push, then hope.", null), listOf(old.wanted, old.shown!!.summary.title, old.shown!!.body, old.says))
+        // The article as it is now is read again beside it, and the earlier one stays.
+        deploy = Triple(4, "@grace", false)
+        reading.read()
+        assertEquals(listOf(4, 2, "Push, then hope."), reading.state.value.let { listOf(it.now!!.version, it.wanted, it.shown!!.body) })
+        // One the company does not have, and one whose answer is lost, are said to be that, and the latest is shown again.
+        reading.look(1)
+        assertEquals(listOf(null, "Push, then wait.", "Version 1 could not be read: kb:deploy has no version 1"), reading.state.value.let { listOf(it.wanted, it.shown!!.body, it.says) })
+        reading.look(9)
+        assertEquals(null to true, reading.state.value.let { it.wanted to it.says!!.startsWith("Version 9 could not be read: ") })
+        // An answer that is not that version, or holds no article, is not shown as it, and there is nothing of it to bring back.
+        for ((asked, why) in listOf(5 to "The company's answer is not version 5.", 6 to "The company's answer does not hold the article.", 7 to "The company's answer does not hold the article."))  {
+            reading.look(asked)
+            assertEquals(listOf(null, null, "Push, then wait.", "Version $asked could not be read: $why"), reading.state.value.let { listOf(it.wanted, it.old, it.shown!!.body, it.says) })
+            assertThrows(ServeUnavailable::class.java) { runBlocking { company.article("deploy", asked) } }
+        }
+        reading.look(2); reading.look(null)
+        assertEquals(listOf(null, null, "Push, then wait.", null), reading.state.value.let { listOf(it.wanted, it.old, it.shown!!.body, it.says) })
+        // A reading that fails leaves the article as it was read last, and says so; one the company has not is none.
+        val failing = ArticleReading(object : Company by company { override suspend fun article(slug: String, version: Int?): Article? = throw ServeUnavailable("Could not reach Serve.") }, "deploy")
+        failing.read()
+        assertEquals(ArticleReading.State(read = true, failed = "Could not reach Serve."), failing.state.value)
+        val gone = ArticleReading(company, "gone").also { it.read() }
+        assertEquals(ArticleReading.State(read = true), gone.state.value)
+        assertFalse(gone.state.value.earlier)
+        // A list of versions that cannot be made out is not passed off as a shorter one.
+        history = """{"ok":true,"result":[{"version":3,"author":"@morgan"},{"author":"@riley"}]}"""
+        assertThrows(ServeUnavailable::class.java) { runBlocking { reading.versions() } }
+        history = """{"ok":true,"result":{"versions":[]}}"""
+        assertThrows(ServeUnavailable::class.java) { runBlocking { reading.versions() } }
+        history = """{"ok":false,"error":"No such article."}"""
+        assertEquals("No such article.", assertThrows(ServeRefused::class.java) { runBlocking { reading.versions() } }.message)
+        Unit
+    }
+
+    @Test fun `an earlier version is brought back whole as the newest, over the version the article is at now`() = runBlocking {
+        val company = open()
+        fun filled(form: Field.Form, vararg typed: Pair<String, String>) = form.all.associate { it.key to it.start } + typed
+        val old = company.article("deploy", 2)!!
+        var back: String? = null
+        val form = articleForm(company, "deploy", old) { back = it }
+        assertEquals(listOf("Bring back version 2", "Save"), listOf(form.label, form.submit))
+        assertEquals(mapOf("title" to "Deploying, before", "body" to "Push, then hope.", "tags" to "ops, ship", "note" to "Back to version 2"), form.all.associate { it.key to it.start })
+        // Archiving is not offered beside bringing a version back.
+        assertNull(form.other)
+        posted.clear()
+        // Untouched, it is still written: how it read then is not how it reads now.
+        assertNull(form.run(filled(form)))
+        assertEquals("kb_write" to """{"slug":"kb:deploy","title":"Deploying, before","body":"Push, then hope.","note":"Back to version 2","expected_version":3}""", posted.last())
+        assertEquals("deploy", back)
+        // What was changed in it first is what is written, and a change made meanwhile is said before anything is.
+        back = null; posted.clear()
+        deploy = Triple(4, "@grace", false)
+        val said = assertThrows(IllegalStateException::class.java) { runBlocking { form.run(filled(form, "body" to "Push, then hope again.", "tags" to "ops")) } }
+        assertEquals("@grace changed this article while you were writing. Save again to put yours in its place; theirs stays among its earlier versions.", said.message)
+        assertEquals(emptyList<String>(), posted.filter { it.first != "kb_read" }.map { it.second })
+        assertNull(back)
+        assertNull(form.run(filled(form, "body" to "Push, then hope again.", "tags" to "ops")))
+        assertEquals("""{"slug":"kb:deploy","title":"Deploying, before","body":"Push, then hope again.","tags":["ops"],"note":"Back to version 2","expected_version":4}""", posted.last().second)
+        assertEquals("deploy", back)
     }
 
     @Test fun `an article that somebody else changed or archived meanwhile is not written over unseen`() = runBlocking {

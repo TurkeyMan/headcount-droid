@@ -353,6 +353,9 @@ data class ArticleSummary(val slug: String, val title: String, val tags: List<St
  */
 data class Article(val summary: ArticleSummary, val body: String, val version: Int? = null, val by: String = "", val archived: Boolean = false)
 
+/** One version of an article in its history: who wrote it, when, and the line they left on what changed. */
+data class ArticleVersion(val version: Int, val by: String, val at: String, val note: String)
+
 /** What to write of an article: each part that is to change, and null for what stays. [note] is a line for its history. */
 data class ArticleChange(val title: String? = null, val body: String? = null, val tags: List<String>? = null, val note: String? = null)
 
