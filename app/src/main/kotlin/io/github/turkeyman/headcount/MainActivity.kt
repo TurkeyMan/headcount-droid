@@ -41,7 +41,8 @@ class MainActivity : ComponentActivity() {
                     // What was typed and not sent the last time the app was open is there again.
                     val unsent = model.unsent
                     val workspace = rememberSaveable(company, saver = Workspace.saver(unsent)) { Workspace(unsent = unsent) }
-                    Shell(company, workspace, model.theme, model::chooseTheme, model.others, { entry -> lifecycleScope.launch { model.switchTo(entry) } }, model::signInAgain, model.error, model::leaveCompany)
+                    Shell(company, workspace, model.theme, model::chooseTheme, model.others, { entry -> lifecycleScope.launch { model.switchTo(entry) } }, model::signInAgain, model.error,
+                        newCompany = if (model.mayAddCompany) model::newCompany else null, onMade = { made -> lifecycleScope.launch { model.openMade(made) } }, onLeave = model::leaveCompany)
                 }
             }
         }
