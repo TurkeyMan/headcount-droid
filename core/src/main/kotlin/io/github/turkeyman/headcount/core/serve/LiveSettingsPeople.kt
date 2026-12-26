@@ -134,6 +134,7 @@ internal fun peoplePages(client: ServeClient, company: String?, zone: java.time.
                     empty = "None listed: each account offers its usual model."),
                     Field.Info("When its account runs out", mapOf("swap" to "Move the session to another of these", "handover" to "Start afresh on another, from a brief")[role.text("exhaustion_migration")] ?: "Wait for the account",
                         "Changed in the desk client"))),
+            roleReach(role) { change -> client.run(company, "position_define", JsonObject(mapOf<String, JsonElement>("slug" to JsonPrimitive(slug)) + change)) },
             Section("Copying and deleting", fields = listOf(
                 Field.Form("Copy this role", listOf(Input.Text("name", "Title", value = role.text("title") + " (copy)")), submit = "Copy",
                     about = "The copy has the same settings, and neither its holders nor its memories. Folders are copied only by a person, and shell access only by one who may give it.",
@@ -175,6 +176,7 @@ internal fun peoplePages(client: ServeClient, company: String?, zone: java.time.
                     })
                     null
                 })))
+            agentReach(person) { change -> client.run(company, "staff_set", JsonObject(mapOf<String, JsonElement>("handle" to JsonPrimitive(handle)) + change)) }?.let { add(it) }
             if (folders != null) {
                 val gone = folders.words("configured").filter { it !in folders.words("available") }
                 add(Section("Folders it may use", "Beside its own folder, and those its role, project and tickets give it. It may read and change what is in them, from its next turn on.",
