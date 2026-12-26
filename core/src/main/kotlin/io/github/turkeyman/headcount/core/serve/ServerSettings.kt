@@ -17,9 +17,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 private const val PATH = "/api/serve/settings"
-private const val RESTART = "/api/serve/restart"
+internal const val RESTART = "/api/serve/restart"
 /** A server that still answers as before this long after it was asked to restart is not doing it, whatever it said. */
-private const val UNDONE_MS = 60_000L
+internal const val UNDONE_MS = 60_000L
 
 /**
  * What the settings are called here and what they do, in the order they are shown. The server's own words are for
@@ -63,12 +63,23 @@ private fun isOn(text: String?): Boolean = text != null && ON.matches(text)
 private fun listed(names: List<String>): String = if (names.size < 2) names.joinToString("") else names.dropLast(1).joinToString(", ") + " and " + names.last()
 
 /** Whether a request failed because nobody was there to answer, as while the server restarts. */
-private fun gone(error: Exception): Boolean = error !is ServeRefused || error.status in 502..504
+internal fun gone(error: Exception): Boolean = error !is ServeRefused || error.status in 502..504
 
 /** The server names a setting by its key, in quotes or as it is; a person knows it by what this page calls it. */
 internal fun settingsNamed(message: String): String = KEY.replace(message) { found ->
     val key = found.groupValues[1].ifEmpty { found.groupValues[2] }
     if (key in KNOWN) "\"${labelOf(key)}\"" else found.value
+}
+
+/** What a restart would stop as things stand now, as a question. Where the server does not say, the question names no number. */
+internal suspend fun restartQuestion(ask: suspend (String, JsonObject) -> JsonElement): String {
+    val working = try { ((ask(RESTART, buildJsonObject { put("dry_run", true) }) as? JsonObject)?.get("interrupted") as? JsonArray)?.size } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    return when (working) {
+        null -> "Restart now? Agents that are working will be stopped and started again."
+        0 -> "Restart now? No agent is working."
+        1 -> "Restart now? 1 agent is working, and will be stopped and started again."
+        else -> "Restart now? $working agents are working, and will be stopped and started again."
+    }
 }
 
 /** How often it is asked again whether the limit can be changed, while that is shown. */
@@ -133,17 +144,6 @@ class ServerSettings(private val ask: suspend (String, JsonObject) -> JsonElemen
         }
         next?.let { return restarting(it) }
         return sections(said)
-    }
-
-    /** What a restart would stop as things stand now, as a question. Where the server does not say, the question names no number. */
-    private suspend fun mayRestart(): String {
-        val working = try { ((ask(RESTART, buildJsonObject { put("dry_run", true) }) as? JsonObject)?.get("interrupted") as? JsonArray)?.size } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-        return when (working) {
-            null -> "Restart now? Agents that are working will be stopped and started again."
-            0 -> "Restart now? No agent is working."
-            1 -> "Restart now? 1 agent is working, and will be stopped and started again."
-            else -> "Restart now? $working agents are working, and will be stopped and started again."
-        }
     }
 
     /** Asks for the restart. An answer may be lost with the server that gives it, which is no refusal. */
@@ -255,7 +255,7 @@ class ServerSettings(private val ask: suspend (String, JsonObject) -> JsonElemen
                 val moves = held.any { it.told("key") in PLACES }
                 add(Field.Action("Restart the server", listed(held.map { "“${labelOf(it.told("key").orEmpty())}”" }) + (if (held.size == 1) " waits" else " wait") + " for a restart. " +
                     (if (moves) "The server answers at another address then, so you will have to sign in to it there." else "Everyone is without the server for a moment."),
-                    danger = true, confirm = "Restart now?", asks = { mayRestart() }) { restart(moves) })
+                    danger = true, confirm = "Restart now?", asks = { restartQuestion(ask) }) { restart(moves) })
             }
         }
         // A form says its own name, so a part that begins with one needs no heading over it.

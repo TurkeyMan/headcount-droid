@@ -226,38 +226,7 @@ internal fun companyPages(client: ServeClient, company: String?, companyName: St
         },
     )
 
-    // Bringing the server to another version. The server fetches the version and puts it beside the one it runs; it changes
-    // over when it is restarted, which is asked for apart. A version is then on trial for a minute, and the one before it
-    // comes back by itself if it fails. An archive is not uploaded from a phone; that is the desk client's.
-    val updates = SettingsPage("updates", "Server", "Updates", "The version of the server, and bringing it to another. Installing never restarts: the restart is asked for apart.") {
-        val now = client.ask("/api/serve/update", JsonObject(emptyMap())) as? JsonObject ?: JsonObject(emptyMap())
-        val latest = now.child("latest")
-        val idle = !now.has("doing") && !now.flag("trying")
-        buildList {
-            add(Section(fields = listOfNotNull(
-                Field.Info("Running", "Version " + now.text("version"), if (now.flag("trying")) "On trial for a minute: if it fails, the one before comes back by itself" else ""),
-                now.text("doing").ifEmpty { null }?.let { Field.Info("Now", it) },
-                now.text("error").ifEmpty { null }?.let { Field.Info("Went wrong", it) },
-                now.text("rejected").ifEmpty { null }?.let { Field.Info("Given up", "Version $it failed its trial and was put back") },
-                Field.Info("Latest out", latest?.text("version")?.ifEmpty { null }?.let { "Version $it" + if (latest.flag("newer")) ", newer than this one" else "" } ?: "Not known",
-                    now.text("checked_at").let { if (it.isEmpty()) "Never looked for" else "Looked for ${ago(it)}" }))))
-            // A server that is not run as a service, such as one behind the desktop app, cannot change its own version.
-            if (!now.flag("service")) add(Section("Changing it", fields = listOf(Field.Info("This server", "Cannot update itself", "It is not installed as a service"))))
-            else if (idle) add(Section("Changing it", fields = listOfNotNull(
-                Field.Action("Look for a new version", "Asks whether a newer version has been published.") { client.ask("/api/serve/update/check", JsonObject(emptyMap())) },
-                if (latest?.flag("newer") == true) Field.Action("Install version ${latest.text("version")}", "Fetches it and puts it beside the one running. Nothing restarts.",
-                    confirm = "Install version ${latest.text("version")}? It takes effect at the next restart.") { client.ask("/api/serve/update/install", JsonObject(emptyMap())) } else null,
-                now.text("staged").ifEmpty { null }?.let { staged ->
-                    Field.Action("Restart into version $staged", "Version $staged is installed and waits for a restart. Agents in the middle of a turn are interrupted and carry on afterwards. The server may be silent for some minutes.",
-                        danger = true, confirm = "Restart the server into version $staged now? Every agent's turn is interrupted.") { client.ask("/api/serve/restart", buildJsonObject { put("dry_run", false) }) }
-                },
-                now.text("previous").ifEmpty { null }?.let { previous ->
-                    Field.Action("Go back to version $previous", "Puts the version before this one back, to take effect at the next restart.", danger = true, confirm = "Put version $previous back?") {
-                        client.ask("/api/serve/update/back", JsonObject(emptyMap()))
-                    }
-                })))
-        }
-    }
+    val updates = ServerUpdates({ path, body -> client.ask(path, body) }).page
     // The options a server was started with, where it cannot change them while it runs. They are the server's own; one
     // server gives them with a company's reads, another among what is the server's own, which [told] is where it was asked already.
     suspend fun started(told: JsonElement?): List<Section> {
