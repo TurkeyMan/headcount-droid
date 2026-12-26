@@ -93,6 +93,7 @@ import io.github.turkeyman.headcount.core.serve.ServerSettings
 import io.github.turkeyman.headcount.core.serve.ServeRefused
 import io.github.turkeyman.headcount.core.serve.ServeUnavailable
 import io.github.turkeyman.headcount.core.serve.mayRaiseLimit
+import io.github.turkeyman.headcount.core.serve.ServerUpdates
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -347,7 +348,12 @@ class SampleCompany : Company {
     private fun askServer(path: String, body: JsonObject): JsonElement {
         if (System.currentTimeMillis() < away) throw ServeUnavailable("Could not reach Serve.")
         if (path.endsWith("/restart")) {
-            if ((body["dry_run"] as? JsonPrimitive)?.content == "false") { away = System.currentTimeMillis() + 6_000; for (one in runs) if (one.waits) one.value = one.saved }
+            if ((body["dry_run"] as? JsonPrimitive)?.content == "false") {
+                away = System.currentTimeMillis() + 6_000
+                for (one in runs) if (one.waits) one.value = one.saved
+                // A version that was put in place runs from here on, on trial for a while after the server is back.
+                staged?.let { previous = version; version = it; staged = null; trial = away + 8_000 }
+            }
             return buildJsonObject { put("interrupted", buildJsonArray { repeat(state.value.people.count { it.state == AgentState.Working }) { add(JsonObject(emptyMap())) } }) }
         }
         for ((key, to) in (body["changes"] as? JsonObject).orEmpty()) {
@@ -369,6 +375,35 @@ class SampleCompany : Company {
         }
     }
     private val running = ServerSettings({ path, body -> askServer(path, body) })
+
+    // The version the sample's server runs and what it knows of others, played as a server run by its service: fetching
+    // a version takes a moment, a restart changes over to it, and it is on trial for a while then.
+    private var version = "0.4.0"
+    private var staged: String? = null
+    private var previous: String? = "0.3.2"
+    private var automatic = "tell"
+    private var fetching: Pair<String, Long>? = null
+    private var trial = 0L
+    private var checked = System.currentTimeMillis() - 20 * 60_000
+    private fun askUpdates(path: String, body: JsonObject): JsonElement {
+        val at = System.currentTimeMillis()
+        if (path.endsWith("/restart")) return askServer(path, body)
+        if (at < away) throw ServeUnavailable("Could not reach Serve.")
+        fetching?.takeIf { at >= it.second }?.let { staged = it.first; fetching = null }
+        when (path.substringAfterLast('/')) {
+            "check" -> checked = at
+            "install" -> fetching = ((body["version"] as? JsonPrimitive)?.content ?: "0.5.0") to at + 4_000
+            "back" -> { staged = previous; previous = null }
+            "automatic" -> automatic = (body["mode"] as? JsonPrimitive)?.content ?: automatic
+        }
+        return buildJsonObject {
+            put("service", true); put("version", version); put("trying", at < trial); put("staged", staged); put("previous", previous); put("doing", fetching?.let { "Fetching version ${it.first}" })
+            put("checked_at", java.time.Instant.ofEpochMilli(checked).toString()); put("automatic", automatic)
+            put("latest", buildJsonObject { put("version", "0.5.0"); put("newer", version != "0.5.0"); put("published_at", "2026-12-20T10:00:00Z") })
+            if (automatic == "install" && staged != null) put("restart", buildJsonObject { put("version", staged); put("at_latest", java.time.Instant.ofEpochMilli(at + 3_600_000).toString()) })
+        }
+    }
+    private val updates = ServerUpdates({ path, body -> askUpdates(path, body) })
     override suspend fun mayRaise(): Boolean = mayRaiseLimit { path, body -> askServer(path, body) }
 
     override fun settings(): List<SettingsPage> = listOf(
@@ -394,6 +429,7 @@ class SampleCompany : Company {
                     "hc_pat_sample_0000000000000000"
                 }, empty = "You have no tokens."))))
         },
+        updates.page,
         running.page,
     )
 

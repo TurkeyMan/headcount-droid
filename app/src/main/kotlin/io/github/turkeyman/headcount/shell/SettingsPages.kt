@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -62,6 +63,7 @@ import io.github.turkeyman.headcount.ui.Shape
 import io.github.turkeyman.headcount.ui.T
 import io.github.turkeyman.headcount.ui.tap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** What a page read: its parts, or why it could not be read. Null while it is being read. */
@@ -81,6 +83,8 @@ fun SettingsPageScreen(first: SettingsPage, onClose: () -> Unit) {
     val read by produceState<Read?>(null, page, round) {
         value = try { Read(page.load(), null) } catch (e: CancellationException) { throw e } catch (e: Exception) { Read(value?.sections, e.message ?: "Serve did not answer.") }
     }
+    // A page with something under way is read again by itself until that is over.
+    LaunchedEffect(page, read) { if (read != null) page.again()?.let { delay(it); round++ } }
     // What a form gave back to be shown once, until the page is left.
     var shown by remember(page) { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -160,7 +164,7 @@ private fun ActionField(action: Field.Action, onChanged: () -> Unit) {
         doing.refused?.let { Callout(Tone.Failed) { T(it, lines = 6) } }
         if (asking && (action.confirm != null || action.asks != null)) {
             // A question that depends on how things stand is asked of the company now, and nothing can be confirmed before it is known.
-            val question by produceState(if (action.asks == null) action.confirm else null, action) { action.asks?.let { value = it() } }
+            val question by produceState(if (action.asks == null) action.confirm else null, action.label) { action.asks?.let { value = it() } }
             T(question ?: "Asking…", lines = 4, color = if (question == null) c.ink3 else c.ink)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button("Cancel", Modifier.weight(1f), enabled = !doing.busy) { asking = false; doing.refused = null }

@@ -6,8 +6,9 @@ package io.github.turkeyman.headcount.core.settings
 /**
  * One page of settings. [scope] says whose they are: "Personal", "Company" or "Server". [load] reads what the page
  * shows; it is asked again after anything on the page is changed, so what Serve made of the change is what is seen.
+ * While something on the page is under way, [again] says after how many milliseconds to read it again unasked; null when nothing is.
  */
-class SettingsPage(val id: String, val scope: String, val title: String, val about: String, val load: suspend () -> List<Section>)
+class SettingsPage(val id: String, val scope: String, val title: String, val about: String, val again: () -> Long? = { null }, val load: suspend () -> List<Section>)
 
 /** A part of a page under a heading of its own; a page of one part needs no heading. */
 data class Section(val title: String = "", val about: String = "", val fields: List<Field>)
