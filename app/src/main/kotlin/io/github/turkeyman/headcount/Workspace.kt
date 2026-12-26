@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
+import io.github.turkeyman.headcount.core.HireForm
 import io.github.turkeyman.headcount.core.Unsent
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.settings.Field
@@ -65,6 +66,8 @@ class Workspace(open: List<Address> = emptyList(), showing: Address? = null, tra
 
     /** The form that lies over everything until it is sent or given up. What is typed in it is not kept when the app is reclaimed. */
     var form by mutableStateOf<Field.Form?>(null); private set
+    /** The form that adds an agent, while it is open. */
+    var hiring by mutableStateOf<HireForm?>(null)
     /** What could not be begun: what was wanted and why not, until it is put away. */
     var refused by mutableStateOf<Pair<String, String>?>(null)
     /** Counts the forms that did what they do, so a view that shows what one changed reads it again. */
