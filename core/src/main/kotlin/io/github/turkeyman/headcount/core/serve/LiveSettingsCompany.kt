@@ -117,7 +117,11 @@ internal fun companyPages(client: ServeClient, company: String?, companyName: St
     }
 
     fun accountPage(name: String): SettingsPage = SettingsPage("account:$name", "Company", name, "One of the sign-ins agents run on.") {
-        val account = client.read(company, "accounts").list("accounts").firstOrNull { it.text("name") == name } ?: throw ServeRefused("That account is no longer listed.", 404)
+        // Only a list that can be made out, and that leaves the account out, says that it is gone: an answer of another
+        // shape, or with an entry whose name is not text or is blank, says nothing of it.
+        val unread = ServeUnavailable("The list of accounts could not be read.")
+        val listed = ((client.read(company, "accounts") as? JsonObject)?.get("accounts") as? JsonArray ?: throw unread).map { (it as? JsonObject)?.takeIf { one -> (one["name"] as? JsonPrimitive)?.takeIf { name -> name.isString }?.content.orEmpty().isNotBlank() } ?: throw unread }
+        val account = listed.firstOrNull { it.text("name") == name } ?: throw ServeRefused("That account is no longer listed.", 404)
         val usage = account.child("usage")
         listOf(
             Section(fields = listOf(
@@ -134,6 +138,10 @@ internal fun companyPages(client: ServeClient, company: String?, companyName: St
                         put("name", name); made["default_model"]?.let { put("default_model", it) }; made["note"]?.let { put("note", it) }; made["disabled"]?.let { put("disabled", it == "true") }
                     })
                     null
+                })),
+            Section("Deleting it", fields = listOf(
+                Field.Action("Delete this account", "Its folder and its sign-in stay on the computer. Roles that name it keep doing so until they are changed.", danger = true, confirm = "Delete $name?", leaves = true) {
+                    client.run(company, "account_delete", buildJsonObject { put("name", name) })
                 })))
     }
 
