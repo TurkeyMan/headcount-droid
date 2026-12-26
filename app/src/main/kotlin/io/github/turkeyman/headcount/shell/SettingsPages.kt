@@ -372,7 +372,7 @@ internal fun FormBody(form: Field.Form, values: MutableMap<String, String>) {
 private const val MOST_CHOICES = 4
 
 @Composable
-private fun FormInputs(inputs: List<Input>, values: MutableMap<String, String>) {
+internal fun FormInputs(inputs: List<Input>, values: MutableMap<String, String>) {
     val c = Hc.colors
     for (input in inputs) when (input) {
         is Input.Text -> {

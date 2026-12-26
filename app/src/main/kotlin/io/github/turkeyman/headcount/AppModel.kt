@@ -16,6 +16,8 @@ import io.github.turkeyman.headcount.core.Company
 import io.github.turkeyman.headcount.core.Unsent
 import io.github.turkeyman.headcount.core.sample.SampleCompany
 import io.github.turkeyman.headcount.core.serve.CompanyEntry
+import io.github.turkeyman.headcount.core.serve.NewCompany
+import io.github.turkeyman.headcount.core.serve.ServerCompanies
 import io.github.turkeyman.headcount.core.serve.ServeAddress
 import io.github.turkeyman.headcount.core.serve.LiveCompany
 import io.github.turkeyman.headcount.core.serve.Notebook
@@ -81,7 +83,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     fun openSample() { leaveCompany(); unsent = unsentAt("unsent:sample"); company = SampleCompany(); preferences.edit().putBoolean("sample", true).apply() }
 
-    fun leaveCompany() { company = null; live?.cancel(); live = null; preferences.edit().putBoolean("sample", false).remove("company").apply() }
+    fun leaveCompany() { mayAddCompany = false; company = null; live?.cancel(); live = null; preferences.edit().putBoolean("sample", false).remove("company").apply() }
 
     /** Opens a company of the Serve signed in to; null is a Serve with one unregistered company. */
     suspend fun openCompany(entry: CompanyEntry?) = attempt { open(entry) }
@@ -91,6 +93,20 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** The other companies the signed-in person may open, to go to without signing out. */
     val others: List<CompanyEntry> get() = if (company?.isSample != false) emptyList() else (serve as? Serve.SignedIn)?.companies.orEmpty().filter { it.id != openId }
+
+    /** Whether the person may add a company to the Serve whose company is open, as it said when the company was opened. */
+    var mayAddCompany by mutableStateOf(false); private set
+
+    private fun companies(of: ServeClient) = ServerCompanies({ of.companies() }, { path, body -> of.ask(path, body) })
+
+    /** The form that adds a company to the Serve, for the person as they are called in the company that is open. */
+    fun newCompany(): NewCompany? = client?.let { of -> company?.takeIf { !it.isSample }?.let { NewCompany(companies(of), it.me.handle) } }
+
+    /** Opens a company that was added: it is among those the person may open from now on. */
+    suspend fun openMade(made: NewCompany.Made) {
+        (serve as? Serve.SignedIn)?.let { serve = it.copy(companies = made.companies) }
+        switchTo(made.open)
+    }
 
     /** Leaves the company that is open for another. The one left stays open until the other has been read, so a failure leaves things as they were. */
     suspend fun switchTo(entry: CompanyEntry) = attempt { val was = live; open(entry); was?.cancel() }
@@ -111,6 +127,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         company = opened
         live = scope
         openId = entry?.id
+        // Whether another company can be added is asked as one opens, so that the settings know when they are opened.
+        // A Serve with one unregistered company has no others to add to.
+        mayAddCompany = false
+        if (entry != null) client?.let { of -> scope.launch { mayAddCompany = companies(of).mayAdd() } }
         preferences.edit().putBoolean("sample", false).putString("company", entry?.id ?: ONLY).apply()
     }
 
