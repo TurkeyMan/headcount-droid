@@ -45,6 +45,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.turkeyman.headcount.core.model.Tone
+import io.github.turkeyman.headcount.Workspace
+import io.github.turkeyman.headcount.core.Unsent
+import io.github.turkeyman.headcount.core.settings.FormDraft
+import io.github.turkeyman.headcount.core.settings.Unsaved
 import io.github.turkeyman.headcount.core.settings.Field
 import io.github.turkeyman.headcount.core.settings.Input
 import io.github.turkeyman.headcount.core.settings.Row as Entry
@@ -69,14 +73,31 @@ import kotlinx.coroutines.launch
 /** What a page read: its parts, or why it could not be read. Null while it is being read. */
 private class Read(val sections: List<Section>?, val failed: String?)
 
-/** One page of settings over the whole screen. Back, or the arrow, returns to where it was opened from. */
+/** Where the changes of a page's forms are kept until they are saved: with what is typed and not sent, by the page the list opens and the page shown. */
+private class Keeping(val workspace: Workspace, val root: String, val page: String) {
+    fun key(form: Field.Form) = Unsaved.key(root, page, form.label)
+    /** What waits to be saved on the page shown. */
+    val waiting get() = workspace.drafts.keys.filter { Unsaved.rootOf(it) == root && Unsaved.pageOf(it) == page }
+}
+
+/**
+ * One page of settings over the whole screen. Back, or the arrow, returns to where it was opened from, once what was
+ * changed on the page is saved or discarded. What is changed and not saved is kept in [workspace], and is in its form
+ * again when the page is next opened.
+ */
 @Composable
-fun SettingsPageScreen(first: SettingsPage, onClose: () -> Unit) {
+fun SettingsPageScreen(first: SettingsPage, workspace: Workspace, onClose: () -> Unit) {
     val c = Hc.colors
     // A thing listed on a page may have a page of its own, opened over it; back returns to the list it was opened from.
     var stack by remember(first) { mutableStateOf(listOf(first)) }
     val page = stack.last()
-    val back = { if (stack.size > 1) stack = stack.dropLast(1) else onClose() }
+    val keeping = remember(first, page) { Keeping(workspace, first.id, page.id) }
+    val leave = { if (stack.size > 1) stack = stack.dropLast(1) else onClose() }
+    // Leaving would lose what is not saved, so that is saved or discarded first.
+    var insisting by remember(page) { mutableStateOf(false) }
+    val waiting = keeping.waiting
+    if (waiting.isEmpty() && insisting) insisting = false
+    val back = { if (waiting.isEmpty()) leave() else insisting = true }
     BackHandler(onBack = back)
     // The page is read when it opens and again after anything on it is changed.
     var round by remember(page) { mutableStateOf(0) }
@@ -97,6 +118,17 @@ fun SettingsPageScreen(first: SettingsPage, onClose: () -> Unit) {
             }
         }
         Line(strong = true)
+        // Said above the page, where it is seen however far the page is scrolled.
+        if (insisting) Box(Modifier.padding(Dim.pad)) {
+            Callout(Tone.Waiting) {
+                T("Changes not saved", style = Hc.type.strong)
+                T("Save them, or discard them to leave.", style = Hc.type.small, color = c.ink2, lines = 3)
+                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button("Keep editing", Modifier.weight(1f)) { insisting = false }
+                    Button("Discard", Modifier.weight(1f)) { for (one in waiting) workspace.typed(one, ""); leave() }
+                }
+            }
+        }
         Column(Modifier.weight(1f).windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)).verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             T(page.about, style = Hc.type.small, color = c.ink2, lines = 6)
             shown?.let { (label, value) ->
@@ -118,8 +150,8 @@ fun SettingsPageScreen(first: SettingsPage, onClose: () -> Unit) {
                         for (field in section.fields) when (field) {
                             is Field.Info -> InfoField(field)
                             is Field.Action -> ActionField(field) { round++ }
-                            is Field.Table -> TableField(field, onChanged = { round++ }, onShown = { label, value -> shown = label to value }, onOpen = { stack = stack + it })
-                            is Field.Form -> FormField(field, startOpen = true, onChanged = { round++ }, onShown = { value -> shown = field.label to value })
+                            is Field.Table -> TableField(field, keeping, onChanged = { round++ }, onShown = { label, value -> shown = label to value }, onOpen = { stack = stack + it })
+                            is Field.Form -> FormField(field, keeping, startOpen = true, onChanged = { round++ }, onShown = { value -> shown = field.label to value })
                         }
                     }
                 }
@@ -175,7 +207,7 @@ private fun ActionField(action: Field.Action, onChanged: () -> Unit) {
 }
 
 @Composable
-private fun TableField(table: Field.Table, onChanged: () -> Unit, onShown: (String, String) -> Unit, onOpen: (SettingsPage) -> Unit) {
+private fun TableField(table: Field.Table, keeping: Keeping, onChanged: () -> Unit, onShown: (String, String) -> Unit, onOpen: (SettingsPage) -> Unit) {
     val c = Hc.colors
     val scope = rememberCoroutineScope()
     // The row whose actions are open, and the action of it that is asking first.
@@ -230,40 +262,68 @@ private fun TableField(table: Field.Table, onChanged: () -> Unit, onShown: (Stri
                 }
             }
         }
-        table.add?.let { form -> FormField(form, startOpen = false, onChanged = onChanged, onShown = { value -> onShown(form.label, value) }) }
+        table.add?.let { form -> FormField(form, keeping, startOpen = false, onChanged = onChanged, onShown = { value -> onShown(form.label, value) }) }
     }
 }
 
 /** Values to fill in and send. One that adds to a table stays shut behind its own button until asked for. */
 @Composable
-private fun FormField(form: Field.Form, startOpen: Boolean, onChanged: () -> Unit, onShown: (String) -> Unit) {
+private fun FormField(form: Field.Form, keeping: Keeping, startOpen: Boolean, onChanged: () -> Unit, onShown: (String) -> Unit) {
     val c = Hc.colors
     val scope = rememberCoroutineScope()
-    var isOpen by remember(form.label) { mutableStateOf(startOpen) }
     val doing = remember { Doing() }
-    val values = remember(form.label) { startOf(form) }
+    // What was changed here and not saved before the page was left is in the form again, and the form says so.
+    val key = keeping.key(form)
+    val draft = remember(form.label) { FormDraft(form, keeping.workspace.drafts[key]) }
+    var says by remember(form.label) { mutableStateOf(draft.says) }
+    var isOpen by remember(form.label) { mutableStateOf(startOpen || draft.says != null) }
+    val shown = remember(form.label) { mutableStateMapOf<String, String>().apply { putAll(draft.values) } }
+    // What the form holds is the draft's to say; it is shown, and kept for later, after each thing that changes it.
+    val follow = {
+        shown.putAll(draft.values)
+        says = draft.says
+        draft.kept().let { if (keeping.workspace.drafts[key].orEmpty() != it) keeping.workspace.typed(key, it) }
+    }
+    val values = remember(form.label) { Typed(shown) { input, value -> draft.set(input, value); follow() } }
+    // The page was read again: what was not changed here shows what it now gives.
+    LaunchedEffect(form) { draft.reload(form); follow() }
     if (!isOpen) { Button(form.label, Modifier.fillMaxWidth()) { isOpen = true }; return }
     Column(Modifier.fillMaxWidth().background(c.panel, Shape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         T(form.label, Modifier.semantics { heading() }, Hc.type.strong)
         if (form.about.isNotEmpty()) T(form.about, style = Hc.type.small, color = c.ink2, lines = 4)
         FormBody(form, values)
+        says?.let { Callout(Tone.Waiting) { T(it, lines = 4) } }
         doing.refused?.let { Callout(Tone.Failed) { T(it, lines = 6) } }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!startOpen) Button("Cancel", Modifier.weight(1f), enabled = !doing.busy) { isOpen = false; doing.refused = null }
+            if (!startOpen) Button("Cancel", Modifier.weight(1f), enabled = !doing.busy) { isOpen = false; doing.refused = null; draft.reset(); follow() }
             Button(if (doing.busy) "Working…" else form.submit, Modifier.weight(1f), primary = true, enabled = !doing.busy) {
                 doing.busy = true; doing.refused = null
                 scope.launch {
                     try {
-                        val given = form.run(values.toMap())
-                        if (!startOpen) isOpen = false
+                        // What is typed while this is under way stays a change of its own, and keeps a form that adds open.
+                        val given = form.run(draft.sending())
+                        if (draft.saved() && !startOpen) { isOpen = false; draft.reset() }
+                        follow()
                         if (given != null) onShown(given)
                         onChanged()
-                    } catch (e: CancellationException) { throw e } catch (e: Exception) { doing.refused = e.message ?: "Serve did not answer." }
+                    } catch (e: CancellationException) { draft.notSaved(refused = false); throw e } catch (e: Exception) {
+                        doing.refused = e.message ?: "Serve did not answer."
+                        // Where nothing tells whether it was saved, the page is read again, which does.
+                        val known = Unsent.refused(e) || e is IllegalArgumentException
+                        draft.notSaved(known)
+                        follow()
+                        if (!known) onChanged()
+                    }
                     doing.busy = false
                 }
             }
         }
     }
+}
+
+/** What a form shows, where each thing typed into it is first told to [onTyped]. */
+private class Typed(private val shown: MutableMap<String, String>, private val onTyped: (String, String) -> Unit) : MutableMap<String, String> by shown {
+    override fun put(key: String, value: String): String? { val before = shown[key]; onTyped(key, value); return before }
 }
 
 /** What a form begins with: each input's own value, by its key. */

@@ -15,6 +15,7 @@
 // What waits on the person is in sight from every list, and what is open is one tap away from everywhere.
 package io.github.turkeyman.headcount.shell
 
+import io.github.turkeyman.headcount.core.settings.Unsaved
 import io.github.turkeyman.headcount.core.settings.SettingsPage
 import io.github.turkeyman.headcount.ui.Callout
 import io.github.turkeyman.headcount.core.model.Tone
@@ -124,7 +125,8 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
     val showing = workspace.showing
     // The page of settings that is open, by its id; it lies over everything and closing it returns to the settings sheet.
     val pages = remember(company) { company.settings() }
-    var pageId by rememberSaveable(company) { mutableStateOf<String?>(null) }
+    // Where changes of the settings were left unsaved as the app was closed, that page opens again with them.
+    var pageId by rememberSaveable(company) { mutableStateOf(workspace.drafts.keys.firstNotNullOfOrNull(Unsaved::rootOf)?.takeIf { left -> pages.any { it.id == left } }) }
 
     // Back puts away what is on top first, then retraces through the views, and only then leaves the app.
     BackHandler(enabled = showing != null || workspace.mode != Mode.Attention) {
@@ -142,7 +144,7 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
             Over.Views -> Sheet("Open", { over = Over.None }) { OpenViews(now, workspace) { over = Over.None } }
             Over.Settings -> Sheet("Settings", { over = Over.None }) { Settings(company, theme, onTheme, others, { over = Over.None; onSwitch(it) }, { over = Over.None; onSignInAgain() }, pages, { pageId = it.id }) { over = Over.None; onLeave() } }
         }
-        pages.firstOrNull { it.id == pageId }?.let { page -> SettingsPageScreen(page) { pageId = null } }
+        pages.firstOrNull { it.id == pageId }?.let { page -> SettingsPageScreen(page, workspace) { pageId = null } }
         workspace.form?.let { form -> FormScreen(form) { done -> workspace.formDone(done) } }
         workspace.refused?.let { (what, why) ->
             Sheet(what, { workspace.refused = null }) { T(why, Modifier.padding(Dim.pad), lines = 8) }
