@@ -136,11 +136,25 @@ internal fun peoplePages(client: ServeClient, company: String?): List<SettingsPa
         val token = one.text("provider") == "github_pat"
         val live = one.text("state") != "disconnected"
         val at = buildJsonObject { put("account_id", id(key)); one["generation"]?.let { put("expected_generation", it) } }
+        // What it reaches is listed with the project each repository is for, so the links of every project are read.
+        // Those of a project that cannot be read are said to be so, and not taken for none.
+        val reached = if (live) one.list("repositories") else emptyList()
+        val projects = if (reached.isEmpty()) emptyList() else client.read(company, "projects").list("projects")
+        // Refused, not answered, or answered with something that holds no list of links: each leaves that project unread, and the rest are shown.
+        val links = projects.associate { project ->
+            project.text("slug") to try { ((client.read(company, "project/${project.text("slug")}/forge") as? JsonObject)?.get("repositories") as? JsonArray)?.mapNotNull { it as? JsonObject } }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+        }
+        fun linkedTo(repo: JsonObject): String {
+            val named = projects.filter { project -> links[project.text("slug")]?.any { it.text("account_id") == key && it.text("repo_id") == repo.text("id") } == true }.map { it.text("name") }
+            val unread = projects.filter { links[it.text("slug")] == null }.map { it.text("name") }
+            return listOfNotNull(named.joinToString(", ").ifEmpty { null }, if (unread.isEmpty()) null else "could not read " + unread.joinToString(", ")).joinToString(" · ").ifEmpty { "none yet" }
+        }
         buildList {
             add(Section(fields = buildList {
                 add(Field.Info("State", one.text("state"), one.text("detail")))
                 if (token && live) {
-                    add(Field.Info("Reaches", reaches(one), one.list("repositories").joinToString(", ") { it.text("name") }))
+                    add(Field.Info("Reaches", reaches(one)))
                     add(Field.Action("Read the repositories again", "After the token was given more or fewer repositories on GitHub.") { client.post(company, "forge/token/refresh", at) })
                     add(Field.Form("What agents may do", listOf(Input.Choice("access", "Agents may", listOf("read_only" to "Look only", "read_write" to "Push branches and change pull requests"), one.text("access").ifEmpty { "read_only" },
                         "With look only, a person pushes and opens pull requests. Pushes never reach the base branch."))) { made ->
@@ -149,6 +163,16 @@ internal fun peoplePages(client: ServeClient, company: String?): List<SettingsPa
                     })
                 }
             }))
+            if (reached.isNotEmpty()) add(Section("Repositories", "A ticket's agents work on the repositories of its project.", listOfNotNull(
+                Field.Table("For which project", reached.map { repo -> Row(repo.text("id"), repo.text("name"), listOf("Project: " + linkedTo(repo))) },
+                    add = if (projects.isEmpty()) null else Field.Form("Link to a project", listOf(
+                        Input.Choice("which", "Repository", reached.map { it.text("id") to it.text("name") }, reached.first().text("id")),
+                        Input.Choice("project", "Project", projects.map { it.text("slug") to it.text("name") }, projects.first().text("slug"))) + LINK_INPUTS, submit = "Link") { made ->
+                        val which = made["which"].orEmpty().ifEmpty { reached.first().text("id") }
+                        linkRepository(client, company, made["project"].orEmpty().ifEmpty { projects.first().text("slug") }, "$key|$which", reached.first { it.text("id") == which }.text("base"), made)
+                        null
+                    }),
+                if (projects.isEmpty()) Field.Info("Link to a project", "To link one, make a project first, under Projects.") else null)))
             if (live) add(Section("Disconnecting", fields = listOf(Field.Action("Disconnect", "Tickets waiting on its checks wait until it is back.", danger = true, confirm = "Disconnect this connection to GitHub?") {
                 if (token) client.post(company, "forge/token/disconnect", at) else client.run(company, "forge_connection_clear", at)
             })))

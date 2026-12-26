@@ -46,6 +46,22 @@ private fun forgeName(one: JsonObject): String = when {
  * the server, which decides whether the pages on who may sign in are offered; Serve checks it again on every request.
  * [ago] says a moment as how long ago.
  */
+/** What is asked beside the repository when one is linked to a project, from the page of either. */
+internal val LINK_INPUTS = listOf(
+    Input.Text("base", "Base branch", "Empty uses the repository's own."),
+    Input.Choice("access", "Agents may", listOf("read_write" to "Push branches and change pull requests", "read_only" to "Look only"), "read_write"))
+
+/**
+ * Links a repository to the project [slug], as [made] says: [which] is its connection and the repository, with a
+ * bar between them, and [ownBase] the repository's own base branch, used where none was typed.
+ */
+internal suspend fun linkRepository(client: ServeClient, company: String?, slug: String, which: String, ownBase: String, made: Map<String, String>) {
+    client.run(company, "forge_project_repository_set", buildJsonObject {
+        put("project", slug); put("account_id", id(which.substringBefore('|'))); put("repository_id", which.substringAfter('|'))
+        put("base", made["base"].orEmpty().trim().ifEmpty { ownBase }); put("access", made["access"].orEmpty().ifEmpty { "read_write" })
+    })
+}
+
 internal fun companyPages(client: ServeClient, company: String?, companyName: String, admin: Boolean, ago: (String) -> String): List<SettingsPage> {
 
     fun projectPage(slug: String, name: String): SettingsPage = SettingsPage("project:$slug", "Company", name, "A project: what it is called, who leads it and where it stands.") {
@@ -85,14 +101,9 @@ internal fun companyPages(client: ServeClient, company: String?, companyName: St
                     }, listOf(RowAction("Unlink", danger = true, confirm = "Unlink this repository from the project?") { row ->
                         client.run(company, "forge_project_repository_set", buildJsonObject { put("project", slug); put("account_id", id(row.id.substringBefore('|'))); put("repository_id", row.id.substringAfter('|')); put("base", JsonNull) })
                     }), add = if (reachable.isEmpty()) null else Field.Form("Link a repository", listOf(
-                        Input.Choice("which", "Repository", reachable.map { it.first to it.second }, reachable.first().first),
-                        Input.Text("base", "Base branch", "Empty uses the repository's own."),
-                        Input.Choice("access", "Agents may", listOf("read_write" to "Push branches and change pull requests", "read_only" to "Look only"), "read_write")), submit = "Link") { made ->
+                        Input.Choice("which", "Repository", reachable.map { it.first to it.second }, reachable.first().first)) + LINK_INPUTS, submit = "Link") { made ->
                         val which = made["which"].orEmpty().ifEmpty { reachable.first().first }
-                        client.run(company, "forge_project_repository_set", buildJsonObject {
-                            put("project", slug); put("account_id", id(which.substringBefore('|'))); put("repository_id", which.substringAfter('|'))
-                            put("base", made["base"].orEmpty().trim().ifEmpty { reachable.first { it.first == which }.third }); put("access", made["access"].orEmpty().ifEmpty { "read_write" })
-                        })
+                        linkRepository(client, company, slug, which, reachable.first { it.first == which }.third, made)
                         null
                     }, empty = "No repository is linked."),
                     Field.Form("Waiting for checks", listOf(Input.Toggle("gate", "A change waits for its checks",
