@@ -255,10 +255,19 @@ internal fun peoplePages(client: ServeClient, company: String?, zone: java.time.
                     Input.Text("name", "Title"),
                     Input.Choice("kind", "Is", listOf("standing" to "held by named people", "worker" to "a pool agents are added to"), "standing"),
                     Input.Choice("reports_to", "Answers to", listOf("" to "No one") + all.map { it.text("slug") to it.text("title") }, "")), submit = "Make the role") { made ->
-                    client.run(company, "position_define", buildJsonObject {
-                        put("slug", shortName(made["name"].orEmpty(), "title")); put("title", made["name"].orEmpty().trim()); put("kind", made["kind"].orEmpty().ifEmpty { "standing" })
-                        made["reports_to"]?.takeIf { it.isNotEmpty() }?.let { put("reports_to", it) }
-                    })
+                    // Making a role of a name there is already would change that role. One that is listed is refused here, and
+                    // one made since the list was read by the company, which is told that there is to be none of this name yet.
+                    // A server that does not look at that makes the role as before.
+                    val slug = shortName(made["name"].orEmpty(), "title")
+                    val taken = "There is a role called that already."
+                    if (all.any { it.text("slug") == slug }) throw IllegalStateException(taken)
+                    try {
+                        client.run(company, "position_define", buildJsonObject {
+                            put("slug", slug); put("title", made["name"].orEmpty().trim()); put("kind", made["kind"].orEmpty().ifEmpty { "standing" })
+                            made["reports_to"]?.takeIf { it.isNotEmpty() }?.let { put("reports_to", it) }
+                            put("expected_model_choices_version", "")
+                        })
+                    } catch (e: ServeRefused) { throw if (e.code == "VERSION_CHANGED") IllegalStateException(taken) else e }
                     null
                 },
                 page = { row -> rolePage(row.id, row.title) }))))
