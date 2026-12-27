@@ -118,6 +118,7 @@ internal fun roleModels(role: JsonObject, accounts: List<JsonObject>?, save: sus
             add != null -> null
             pairs.size >= MOST -> Field.Info("Add a model", "No more", "A role lists $MOST at the most.")
             free == null -> Field.Info("Add a model", "Not now", "The accounts could not be read.")
+            offered.isNullOrEmpty() -> Field.Info("Add a model", "None to add", "No account has told its models yet. They are read under Model accounts.")
             else -> Field.Info("Add a model", "None left", "Every model the accounts offer is listed.")
         },
         effort)
