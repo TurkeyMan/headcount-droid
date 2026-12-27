@@ -32,6 +32,8 @@ class RoleSettingsTest {
     @Volatile private var busy = false
     // Whether the company does what it is asked and its answer never arrives, and what it holds of the spare role.
     @Volatile private var lost = false
+    // Whether somebody else has made a role of the name asked for since the roles were listed, as the company then says.
+    @Volatile private var taken = false
     @Volatile private var spare: String? = """{"id":6,"slug":"spare","title":"Spare","reports_to":"","occupants":[]}"""
 
     @Before fun start() {
@@ -56,6 +58,7 @@ class RoleSettingsTest {
                             if (tool == "position_clone") spare = """{"id":7,"slug":"night-coder","title":"Night coder","reports_to":"lead","occupants":[]}"""
                             return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
                         }
+                        if (taken && posted.last().first == "position_define") return ok("""{"ok":false,"error":"There is a role night-coder already.","code":"VERSION_CHANGED"}""")
                         if (busy && posted.last().first == "position_delete") ok("""{"ok":false,"error":"An agent of it still has work waiting."}""") else ok("""{"ok":true,"result":"Done"}""")
                     }
                     else -> MockResponse().setResponseCode(404).setBody("""{"error":"No $path"}""")
@@ -117,6 +120,21 @@ class RoleSettingsTest {
         give.run(filled(give, "position" to "spare", "until" to "2027-02-01"))
         roles.actions.single().run(roles.rows[0])
         assertEquals(listOf("seat_assign" to """{"handle":"ada","position":"spare","until":"2027-02-01T13:59:59Z"}""", "seat_assign" to """{"handle":"ada","position":"coder","remove":true}"""), posted.toList())
+    }
+
+    @Test fun `a new role is made only where there is none of its name, also where one was made since the roles were listed`() = runBlocking {
+        val make = table(pages().first { it.id == "roles" }, "Roles").add!!
+        assertNull(make.run(mapOf("name" to " Night coder ", "reports_to" to "lead")))
+        assertEquals(listOf("position_define" to """{"slug":"night-coder","title":"Night coder","kind":"standing","reports_to":"lead","expected_model_choices_version":""}"""), posted.toList())
+        posted.clear()
+        // A name that is listed already would change that role, so nothing is sent.
+        val already = "There is a role called that already."
+        assertEquals(already, assertThrows(IllegalStateException::class.java) { runBlocking { make.run(mapOf("name" to "CODER")) } }.message)
+        assertEquals(emptyList<Pair<String, String>>(), posted.toList())
+        // One made by somebody else since is refused by the company, which is said in the same words.
+        taken = true
+        assertEquals(already, assertThrows(IllegalStateException::class.java) { runBlocking { make.run(mapOf("name" to "Night coder", "kind" to "worker")) } }.message)
+        assertEquals(1, posted.size)
     }
 
     @Test fun `a role is copied under a new title, and the copy is what opens`() = runBlocking {
