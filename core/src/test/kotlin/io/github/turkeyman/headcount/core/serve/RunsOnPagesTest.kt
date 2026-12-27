@@ -190,6 +190,9 @@ class RunsOnPagesTest {
         }
         table(runsOn(page)).actions.single().run(Row("0:3|claude-sonnet-5", "claude-sonnet-5"))
         assertEquals(listOf(wrote("")), sent())
+        // Accounts that have not told their models have none to add, and where they are read is said.
+        accounts = """{"accounts":[{"id":3,"name":"main"},{"id":4,"name":"work","usage":{"models":[]}}]}"""
+        assertEquals(Field.Info("Add a model", "None to add", "No account has told its models yet. They are read under Model accounts."), info(runsOn(page)))
         accounts = """{"accounts":[{"id":3,"name":"main","usage":{"models":[{"id":"claude-sonnet-5"}]}}]}"""
         assertEquals(Field.Info("Add a model", "None left", "Every model the accounts offer is listed."), info(runsOn(page)))
         coder = """"model_choices_version":"v7","worker_model_pairs":[""" + (1..50).joinToString(",") { """{"account_id":3,"model":"m$it"}""" } + "]"
