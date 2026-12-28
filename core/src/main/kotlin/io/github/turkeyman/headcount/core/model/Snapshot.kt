@@ -57,7 +57,7 @@ data class Snapshot(
         val model = models.firstOrNull { it.name == person.model } ?: return null
         val account = accounts.firstOrNull { it.name == person.account } ?: return null
         return RunsOn(model.name, model.key, model.maker.lowercase(), model.old, person.effort?.let { it.ordinal + 1 } ?: 0,
-            person.effort?.name?.lowercase(), account.name, account.fullest?.used ?: 0)
+            person.effort?.name?.lowercase(), account.name, account.fullest?.used ?: 0, person.moved)
     }
 
     /** What an address stands for. An address that names nothing is described as missing, never thrown on. */

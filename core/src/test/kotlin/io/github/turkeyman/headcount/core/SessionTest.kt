@@ -1,6 +1,9 @@
 package io.github.turkeyman.headcount.core
 
+import io.github.turkeyman.headcount.core.model.Moved
 import io.github.turkeyman.headcount.core.model.RecordEntry
+import io.github.turkeyman.headcount.core.model.movedOf
+import kotlinx.serialization.json.Json
 import io.github.turkeyman.headcount.core.model.SessionPart
 import io.github.turkeyman.headcount.core.model.StepField
 import io.github.turkeyman.headcount.core.model.StepIs
@@ -122,6 +125,43 @@ class SessionTest {
         assertEquals(listOf("named" to null, "nameless" to "for the nameless"), waiting.map { it.input to it.output })
         val other = (gathered(listOf(named, nameless, result(3, "tool", "for the named"))).single() as SessionPart.Steps).steps
         assertEquals(listOf("named" to "for the named", "nameless" to null), other.map { it.input to it.output })
+    }
+
+    @Test fun `a move to another model by the provider is said in one line, in the server's words where the reason is not known`() {
+        val moved = Moved("Opus 5.5", "Sonnet 5.5", "claude", "safeguards")
+        assertEquals("Moved from Opus 5.5 to Sonnet 5.5: Claude's safeguards flagged a request", moved.says)
+        assertEquals(listOf("Opus 5.5 was overloaded", "Codex had an error on its side", "Opus 5.5 is not offered any more", "the account may not use Opus 5.5", "Opus 5.5 needs usage credits"),
+            listOf("overload", "error", "not_found", "no_access", "credits").map { moved.copy(by = "codex", reason = it).says.substringAfter(": ") })
+        // Who did it and from which model are not always known.
+        assertEquals("Moved to Sonnet 5.5: The provider's safeguards flagged a request", moved.copy(from = null, by = "other").says)
+        assertEquals("Moved to Sonnet 5.5: the model chosen was overloaded", moved.copy(from = null, reason = "overload").says)
+        // An answer by another model for one turn.
+        assertEquals("Answered by Sonnet 5.5 in place of Opus 5.5 for one turn: Opus 5.5 was overloaded", moved.copy(reason = "overload", turn = true).says)
+        assertEquals("Answered by Sonnet 5.5 for one turn", moved.copy(from = null, reason = null, turn = true).says)
+        // A reason not known here is said in the server's words where it gave any, and left out where it gave none.
+        assertEquals("The provider chose another model.", moved.copy(reason = "whim", text = "The provider chose another model.").says)
+        assertEquals("Moved from Opus 5.5 to Sonnet 5.5", moved.copy(reason = "whim").says)
+        assertEquals("Moved from Opus 5.5 to Sonnet 5.5: Claude's safeguards flagged a request", moved.copy(text = "Server words").says)
+    }
+
+    @Test fun `what the server tells of a move is one only with a model it was moved to and none other than text it was moved from`() {
+        fun read(json: String) = movedOf(Json.parseToJsonElement(json))
+        assertEquals(Moved("a", "b", "claude", "overload", "Said so", "529", turn = true), read("""{"from":"a","to":"b","by":"claude","reason":"overload","text":"Said so","detail":"529","lasts":"turn"}"""))
+        assertEquals(Moved(null, "b"), read("""{"from":null,"to":"b","lasts":"session"}"""))
+        assertEquals(Moved(null, "b"), read("""{"to":"b","from":"","by":7,"reason":null,"text":false,"detail":{},"lasts":"ever"}"""))
+        for (odd in listOf("""{"from":"a"}""", """{"from":"a","to":""}""", """{"from":"a","to":null}""", """{"from":"a","to":5}""", """{"from":3,"to":"b"}""", """{"from":{},"to":"b"}""", """{"from":"b","to":"b"}""", """"b"""", "[]", "null"))
+            assertNull(odd, read(odd))
+        assertNull(movedOf(null))
+    }
+
+    @Test fun `a move to another model stands in the session where it happened, apart from the steps around it`() {
+        val moved = Moved("Opus 5.5", "Sonnet 5.5", "claude", "safeguards")
+        val parts = gathered(listOf(call(1, "Bash", """{"command":"ls"}"""), RecordEntry("2", "model_moved", "host", "Bash", "", moved = moved), result(3, "Bash", "a.txt"), call(4, "Read", """{"file_path":"a"}"""),
+            RecordEntry("live:5", "model_moved", "host", null, "", live = true, moved = moved.copy(turn = true))))
+        assertEquals(listOf("Steps", "Moved", "Steps", "Moved"), parts.map { it::class.simpleName })
+        // It is no call's result, and the call it stands after still gets its own.
+        assertEquals(listOf("a.txt"), (parts[0] as SessionPart.Steps).steps.map { it.output })
+        assertEquals(listOf(SessionPart.Moved("2", moved), SessionPart.Moved("live:5", moved.copy(turn = true), live = true)), listOf(parts[1], parts[3]))
     }
 
     @Test fun `what a script ran is counted on it and marked as of it`() {
