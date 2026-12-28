@@ -80,6 +80,7 @@ import io.github.turkeyman.headcount.core.model.ModelInfo
 import io.github.turkeyman.headcount.core.model.Moved
 import io.github.turkeyman.headcount.core.model.Person
 import io.github.turkeyman.headcount.core.model.PersonKind
+import io.github.turkeyman.headcount.core.model.ProviderStop
 import io.github.turkeyman.headcount.core.model.Pull
 import io.github.turkeyman.headcount.core.model.Snapshot
 import io.github.turkeyman.headcount.core.model.TicketDetail
@@ -244,7 +245,7 @@ class SampleCompany : Company {
         return Running("S-1".takeIf { person?.state != AgentState.Failed }, person?.account, person?.model, person?.effort?.name?.lowercase(),
             ACCOUNTS.map { account -> AccountOptions(account.name, account.maker, account.fullest?.used,
                 MODELS.filter { it.maker == account.maker }.map { ModelOption(it.name, it.name, "", it.old && it.name != person?.model, efforts, "medium") }) },
-            queued = "Moves to Opus 5.5 from its next turn.".takeIf { handle in queuedFor })
+            queued = "Moves to Opus 5.5 from its next turn.".takeIf { handle in queuedFor }, stopped = person?.stop != null)
     }
 
     /** Those with a change of model waiting for their next turn. */
@@ -254,6 +255,13 @@ class SampleCompany : Company {
         state.update { now -> now.copy(people = now.people.map { p ->
             if (p.handle == handle) p.copy(model = model, account = account, effort = Effort.entries.firstOrNull { it.name.equals(effort, ignoreCase = true) }) else p
         }) }
+        if (from.stopped) goOn(handle)
+    }
+
+    override suspend fun goOn(handle: String): String {
+        state.update { now -> now.copy(people = now.people.map { p -> if (p.handle == handle && p.stop != null) p.copy(state = AgentState.Working, doing = "Carrying on from where it was stopped", stop = null, live = true) else p },
+            attention = now.attention.filterNot { it.kind == AttentionKind.Stop && it.who == handle }) }
+        return "Going on from where it was stopped."
     }
 
     override suspend fun cancelQueued(handle: String) { queuedFor -= handle }
@@ -652,6 +660,9 @@ private fun people(): List<Person> = listOf(
         .copy(moved = Moved("Opus 5.5", "Sonnet 5.5", "claude", "safeguards", detail = "The request was flagged by a safety classifier and answered by another model.")),
     agent("quinn", "Quinn", "Reviewer", AgentState.Paused, "morgan", GPT, "Sol", Effort.High, "Paused: weekly limit reached, resumes in 3 h", warmth = Warmth.Cold),
     agent("jules", "Jules", "Coder", AgentState.Failed, "steve", SPARE, "Haiku 4.5", Effort.Low, "Could not start: no account available", listOf("T-433")),
+    agent("pax", "Pax", "Coder", AgentState.Flagged, "steve", GPT, "Astra", Effort.High, "Stopped by OpenAI", listOf("T-433"))
+        .copy(stop = ProviderStop("OpenAI", "cyber", "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.",
+            "https://example.com/why-flagged", "sample", "T-433 Narrow layout for phones", "S-7", "12 min ago")),
     Person("sasha", "Sasha", "Designer", PersonKind.Human, AgentState.Human, "manu"),
 ) + crowd()
 
@@ -736,6 +747,7 @@ private val ATTENTION = listOf(
     AttentionItem(AttentionKind.Help, Address.chatWith("ada"), "ada", "Needs a test account on the staging Serve", "Asked 40 min ago · T-431"),
     AttentionItem(AttentionKind.Chat, Address.chat("C-88"), "morgan", "Release planning", "3 new messages"),
     AttentionItem(AttentionKind.Chat, Address.chatWith("riley"), "riley", "Riley", "2 new messages"),
+    AttentionItem(AttentionKind.Stop, Address.chatWith("pax"), "pax", "Pax was stopped by OpenAI", "T-433 Narrow layout for phones · 12 min ago"),
     AttentionItem(AttentionKind.Failure, Address.chatWith("jules"), "jules", "Jules could not start", "No account available · T-433"),
     AttentionItem(AttentionKind.Notice, Address.ticket("T-431"), "quinn", "T-431 passed review round 1", "1 h ago"),
 )

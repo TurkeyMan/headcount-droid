@@ -161,6 +161,12 @@ interface Company {
     /** Whether [turn] is being stopped, or asked to be, here or elsewhere. One the company took up stays so until that turn has ended. */
     fun isStopping(turn: Turn): Boolean
 
+    /**
+     * Lets the session of one its provider stopped go on from where it was, and gives what the company says of that.
+     * Nothing that was said to the agent is changed. Throws [IllegalStateException] where it has no session to go on with.
+     */
+    suspend fun goOn(handle: String): String
+
     /** Pauses an agent, or lets it carry on. [now] stops a turn that has not ended by itself. */
     suspend fun pause(handle: String, paused: Boolean, now: Boolean = false)
 

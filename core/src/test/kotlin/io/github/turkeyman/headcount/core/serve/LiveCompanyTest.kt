@@ -16,6 +16,11 @@ import io.github.turkeyman.headcount.core.handsOver
 import io.github.turkeyman.headcount.core.isFree
 import io.github.turkeyman.headcount.core.workerForm
 import io.github.turkeyman.headcount.core.model.Pool
+import io.github.turkeyman.headcount.core.model.ProviderStop
+import io.github.turkeyman.headcount.core.model.Change
+import io.github.turkeyman.headcount.core.model.stateWords
+import io.github.turkeyman.headcount.core.model.stopOf
+import io.github.turkeyman.headcount.core.GoesOn
 import io.github.turkeyman.headcount.core.model.Article
 import io.github.turkeyman.headcount.core.model.ArticleSummary
 import io.github.turkeyman.headcount.core.model.BlockedTicket
@@ -126,6 +131,16 @@ class LiveCompanyTest {
     // A chat that was concluded while the app is in use: it is not among them at first.
     @Volatile private var ended = ""
     @Volatile private var endedFails = false
+    // Whether the server tells of agents their providers stopped: Morgan, whose session failed, and Ada, whose session is alive.
+    // [goesOn] is how it answers when asked to let one go on: "told", "refused", "failed" or "lost".
+    @Volatile private var stops = false
+    // Whether it leaves out which of Morgan's sessions was stopped.
+    @Volatile private var stopUnnamed = false
+    // Which session it names as the stopped one of Ada, whose live session is S-9; null where it names none.
+    @Volatile private var adaStopped: String? = "S-9"
+    private val adaSession get() = adaStopped?.let { ",\"session\":\"$it\"" } ?: ""
+    @Volatile private var goesOn = "told"
+    private val STOP = """{"provider":"OpenAI","kind":"cyber","message":" Flagged <b>here</b>. See T-3. ","link":"https://example.test/why","at":"2026-01-01T11:48:00Z","doing":{"ticket":"T-3","title":"Build it"}"""
 
     // Whether the server runs as many agents as it can, so that one who is to start has to wait.
     @Volatile private var crowded = false
@@ -151,6 +166,22 @@ class LiveCompanyTest {
                 val path = request.path.orEmpty()
                 fun ok(body: String) = MockResponse().setBody(body)
                 return when {
+                    Regex("/api/company/acme/session/[^/]+/continue").matches(path) -> {
+                        posted += path.removePrefix("/api/company/acme/") to request.body.readUtf8()
+                        when (goesOn) {
+                            "refused" -> MockResponse().setResponseCode(409).setBody("""{"ok":false,"error":"a newer session has taken its place"}""")
+                            "failed" -> MockResponse().setResponseCode(500).setBody("""{"error":"Busy"}""")
+                            "lost" -> MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                            "silent" -> ok("{}")
+                            else -> ok("""{"told":"It goes on."}""")
+                        }
+                    }
+                    path == "/api/company/acme/state" && stops -> ok(state.replace("\"state\":\"sleeping\"", "\"state\":\"flagged\",\"provider_stop\":$STOP,\"session\":null}")
+                        .replace("\"state\":\"working\"", "\"state\":\"flagged\",\"provider_stop\":{\"provider\":null,\"kind\":7,\"message\":\"  \",\"link\":\"javascript:alert(1)\"$adaSession}")
+                        .replace("\"state\":\"human\"", "\"state\":\"flagged\",\"provider_stop\":$STOP}")
+                        .replace("{\"me\":", "{\"provider_stops\":[$STOP,\"staff\":\"@morgan\"${if (stopUnnamed) "" else ",\"session\":\"S-4\""}},{\"staff\":\"@ada\"$adaSession},{\"staff\":\"\",\"provider\":\"X\"},{\"staff\":7},{\"provider\":\"Y\"}],\"me\":"))
+                    path == "/api/company/acme/staff/morgan" && stops -> ok("""{"handle":"morgan","dm":"C-5","effort":null,"resolved":{"account":"main","model":"claude-opus-5"},"active":null,
+                        "sessions":[{"id":"S-5","status":"done","model":"claude-opus-5"},{"id":"S-4","status":"failed","model":"gpt-sol","account":"spare","effort":{"value":"low"}}]}""")
                     path == "/api/auth/login" -> ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}""")
                     path == "/api/company/acme/state" && fable != null -> { limitsAsked.incrementAndGet(); ok(state.replace(Regex("\"windows\":\\[.*?\\]\\}\\]"), "\"windows\":[${fable!!.first}]}]")) }
                     path == "/api/company/acme/accounts" && fable != null -> { plansAsked.incrementAndGet()
@@ -1186,6 +1217,122 @@ class LiveCompanyTest {
             "session_handover" to """{"session":"S-9","model":"gpt-sol","account":"other"}""",
             "staff_set" to """{"handle":"morgan","model":"claude-opus-5","account":"main","effort":null}""",
             "session_switch" to """{"session":"S-9","cancel":true}"""), posted)
+    }
+
+    @Test fun `one its provider stopped says who stopped it and what was said, and waits on the reader`() {
+        assertEquals(listOf(null, null), open().snapshot.value.let { now -> listOf(now.person("morgan")!!.stop, now.person("ada")!!.stop) })
+        stops = true
+        val now = open().snapshot.value
+        val morgan = now.person("morgan")!!
+        // What the provider said is kept as it came, but for the space around it. The session is told among what waits on the reader.
+        assertEquals(ProviderStop("OpenAI", "cyber", "Flagged <b>here</b>. See T-3.", "https://example.test/why", "2026-01-01T11:48:00Z", "T-3 Build it", "S-4", "12 min ago"), morgan.stop)
+        assertEquals(listOf(AgentState.Flagged, "Stopped by OpenAI", "Stopped by OpenAI"), listOf(morgan.state, morgan.stateWords, morgan.doing))
+        // A provider that is not named is not made up, a link that is not an https address is left out, and what is not text says nothing.
+        val ada = now.person("ada")!!
+        assertEquals(ProviderStop(session = "S-9"), ada.stop)
+        assertEquals(listOf(AgentState.Flagged, "Stopped by its provider", "Stopped by its provider"), listOf(ada.state, ada.stateWords, ada.doing))
+        // The reader is no agent, whatever is told of them.
+        assertEquals(listOf(AgentState.Human, null), now.person("manu")!!.let { listOf(it.state, it.stop) })
+        // Each waits on the reader and leads to the agent's chat; one that names nobody is left out.
+        val waiting = now.attention.filter { it.kind == AttentionKind.Stop }
+        assertEquals(listOf(Triple("chat/@morgan", "Morgan was stopped by OpenAI", "T-3 Build it · 12 min ago"), Triple("chat/@ada", "Ada was stopped by its provider", "This may be a false alarm")),
+            waiting.map { Triple(it.address.key, it.title, it.detail) })
+        assertEquals(listOf(AttentionKind.Decision, AttentionKind.Stop, AttentionKind.Stop, AttentionKind.Chat, AttentionKind.Notice), now.attention.map { it.kind })
+        // A link is one only as an https address with somewhere to go.
+        fun link(given: String) = stopOf(kotlinx.serialization.json.Json.parseToJsonElement("""{"link":"$given"}""")).link
+        assertEquals(listOf("https://example.test/a?b=c", null, null, null, null, null), listOf("https://example.test/a?b=c", "http://example.test/", "https:example", "https://", "intent://x#Intent;end", "not a link").map(::link))
+        assertEquals(ProviderStop(), stopOf(kotlinx.serialization.json.Json.parseToJsonElement("[]")))
+    }
+
+    @Test fun `one its provider stopped is asked to go on once, a refusal is said, and after an answer that never came it is not asked again`() = runBlocking {
+        stops = true
+        val company = open()
+        posted.clear()
+        // The session that stopped is the one asked, with nothing in the ask.
+        val told = GoesOn(company, "morgan")
+        told.go()
+        assertEquals(GoesOn.State(says = "It goes on."), told.state.value)
+        assertEquals(listOf("session/S-4/continue" to "{}"), posted)
+        goesOn = "silent"
+        assertEquals("Asked to go on.", GoesOn(company, "ada").also { it.go() }.state.value.says)
+        assertEquals("session/S-9/continue" to "{}", posted.last())
+        // A refusal is said in the company's words, and can be asked again.
+        goesOn = "refused"
+        val refused = GoesOn(company, "morgan")
+        refused.go()
+        assertEquals(GoesOn.State(says = "Could not go on: a newer session has taken its place"), refused.state.value)
+        assertTrue(refused.state.value.may)
+        goesOn = "told"
+        refused.go()
+        assertEquals("It goes on.", refused.state.value.says)
+        // Where the company failed over it, or its answer never came, it may have gone on: that is said, and it is not asked again.
+        for (how in listOf("failed", "lost")) {
+            goesOn = how
+            val unknown = GoesOn(company, "morgan")
+            unknown.go()
+            assertEquals(how, GoesOn.State(says = "It is not known whether it went on.", unknown = true), unknown.state.value)
+            assertTrue(how, !unknown.state.value.may)
+            val asked = posted.size
+            goesOn = "told"
+            unknown.go()
+            assertEquals(how, asked, posted.size)
+        }
+        // One with no session at all has nothing to go on with, and nothing is asked.
+        stops = false
+        val none = GoesOn(open(), "morgan")
+        val asked = posted.size
+        none.go()
+        assertEquals("Could not go on: The server does not say which session was stopped, so nothing was asked of it.", none.state.value.says)
+        assertEquals(asked, posted.size)
+    }
+
+    @Test fun `another model for one its provider stopped goes with the ask to go on where its session failed, and is a plain change where it is alive`() = runBlocking {
+        stops = true
+        val company = open()
+        // Morgan's session failed: what it ran on is told apart from what is saved for the agent, and any choice goes on.
+        val failed = company.running("morgan")
+        assertEquals(listOf(null, "spare", "gpt-sol", "low", true, "S-4"), listOf(failed.session, failed.account, failed.model, failed.effort, failed.stopped, failed.goesOn))
+        val onward = Change(Change.Kind.Kept, "It goes on from where it was stopped, on this model.")
+        assertEquals(listOf(Change(Change.Kind.None), onward, onward), listOf(failed.change("spare", "gpt-sol", "low"), failed.change("spare", "gpt-sol", null), failed.change("main", "claude-opus-5", null)))
+        // Ada's is alive: another model is a plain change with no handover to choose, since she cannot write a brief while stopped.
+        val alive = company.running("ada")
+        assertEquals(listOf("S-9", true, null), listOf(alive.session, alive.stopped, alive.goesOn))
+        assertEquals(listOf(Change(Change.Kind.None), Change(Change.Kind.Kept, "Applies on the next turn in this session. Nothing is lost."), onward),
+            listOf(alive.change("spare", "gpt-sol", "high"), alive.change("spare", "gpt-sol", null), alive.change("main", "claude-opus-5", null)))
+        posted.clear()
+        company.runOn("morgan", failed, "main", "claude-opus-5", null, handover = true)
+        company.runOn("morgan", failed, "spare", "gpt-sol", "high", handover = false)
+        company.runOn("ada", alive, "main", "claude-opus-5", "low", handover = true)
+        assertEquals(listOf(
+            "session/S-4/continue" to """{"model":"claude-opus-5","account":"main"}""",
+            "session/S-4/continue" to """{"model":"gpt-sol","account":"spare","effort":"high"}""",
+            "session_switch" to """{"session":"S-9","model":"claude-opus-5","account":"main","effort":"low"}"""), posted)
+        // The saved choice of one who is not stopped is as it was.
+        stops = false
+        assertEquals(listOf(false, null), open().running("morgan").let { listOf(it.stopped, it.goesOn) })
+        // Where the server does not say which session was stopped, none of the agent's others is asked in its place, and
+        // another model is not saved for the agent either: nothing is sent, and that is said as a refusal.
+        stops = true
+        stopUnnamed = true
+        val unnamed = open()
+        val lost = unnamed.running("morgan")
+        assertEquals(listOf(null, true, null), listOf(lost.session, lost.stopped, lost.goesOn))
+        posted.clear()
+        val why = "The server does not say which session was stopped, so nothing was asked of it."
+        assertEquals(GoesOn.State(says = "Could not go on: $why"), GoesOn(unnamed, "morgan").also { it.go() }.state.value)
+        assertEquals(listOf(why, 409), assertThrows(ServeRefused::class.java) { runBlocking { unnamed.runOn("morgan", lost, "main", "claude-opus-5", null, handover = false) } }.let { listOf(it.message, it.status) })
+        assertEquals(emptyList<Pair<String, String>>(), posted.toList())
+        // A live session is changed only where the server names that very one as stopped. Where it names none, or
+        // another, the live one is left alone: it is not known to be the one that was stopped.
+        for (named in listOf(null, "S-7")) {
+            adaStopped = named
+            val other = open()
+            val unsure = other.running("ada")
+            assertEquals("$named", listOf(null, true, null), listOf(unsure.session, unsure.stopped, unsure.goesOn))
+            posted.clear()
+            assertEquals("$named", 409, assertThrows(ServeRefused::class.java) { runBlocking { other.runOn("ada", unsure, "main", "claude-opus-5", "low", handover = false) } }.status)
+            assertEquals("$named", emptyList<Pair<String, String>>(), posted.toList())
+        }
     }
 
     @Test fun `a memory is added, changed and deleted for its owner, and one whose answer is lost is not said to have failed`() = runBlocking {

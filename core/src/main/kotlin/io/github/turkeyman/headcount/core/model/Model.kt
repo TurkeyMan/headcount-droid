@@ -5,7 +5,8 @@ enum class PersonKind { Human, Agent }
 
 /** What a person is doing, in the broadest terms. A human is always [Human]. */
 /** [Crowded] is one that is to start and waits for a free place, as the server runs only so many agents at a time. */
-enum class AgentState { Working, Crowded, NeedsInput, Stopped, Sleeping, Failed, Paused, Human, Retired }
+/** [Flagged] is one whose session its provider's safeguards stopped, and who waits for a person to let it go on. */
+enum class AgentState { Working, Crowded, NeedsInput, Stopped, Sleeping, Failed, Flagged, Paused, Human, Retired }
 
 /** The colour a state is given: nothing for a state that needs none. */
 enum class Tone { None, Working, Waiting, Failed }
@@ -13,7 +14,7 @@ enum class Tone { None, Working, Waiting, Failed }
 val AgentState.tone: Tone
     get() = when (this) {
         AgentState.Working -> Tone.Working
-        AgentState.NeedsInput, AgentState.Paused, AgentState.Crowded -> Tone.Waiting
+        AgentState.NeedsInput, AgentState.Paused, AgentState.Crowded, AgentState.Flagged -> Tone.Waiting
         AgentState.Failed -> Tone.Failed
         else -> Tone.None
     }
@@ -26,6 +27,7 @@ val AgentState.words: String
         AgentState.Stopped -> "Stopped"
         AgentState.Sleeping -> "Asleep"
         AgentState.Failed -> "Could not start"
+        AgentState.Flagged -> "Stopped by its provider"
         AgentState.Paused -> "Paused"
         AgentState.Human -> "Person"
         AgentState.Retired -> "Retired"
@@ -67,6 +69,8 @@ data class Person(
     /** How a [AgentState.Paused] agent came to be so: asked to pause while its last turn still ends, or held by the company and not by anyone's asking. */
     val pausing: Boolean = false,
     val held: Boolean = false,
+    /** What is told of the stop of a [AgentState.Flagged] agent. */
+    val stop: ProviderStop? = null,
     /** The pool of workers they are one of, by its id; null for one who holds a standing role. */
     val pool: String? = null,
     /** Whether they have a session that is live now. */
@@ -74,6 +78,9 @@ data class Person(
     /** Set while the provider has moved them to another model than was chosen, which lasts until someone chooses again. */
     val moved: Moved? = null,
 )
+
+/** A person's state in words. One whose provider stopped it names the provider, where that is told. */
+val Person.stateWords: String get() = stop?.says?.takeIf { state == AgentState.Flagged } ?: state.words
 
 /** A ticket that is blocked: [why], in its holder's words, and [asks], who or what can settle it. */
 data class BlockedTicket(val ticket: String, val title: String, val why: String?, val asks: String?, val assignee: String?, val since: String)
@@ -168,10 +175,16 @@ data class Change(val kind: Kind, val says: String = "") {
  * What an agent runs on now, and what it could. [session] is its live session, or null when it has none and a
  * choice is saved for its next one. A null [effort] is left to the model. [queued] says what already waits to
  * happen to the session. Moving to an account in [keepsContext] keeps the conversation without a handover.
+ * [stopped] is an agent its provider stopped: it goes on by a plain change, since it cannot write the brief a
+ * handover waits for. [goesOn] is its session where that one failed and none is alive to change: what is chosen then
+ * goes with the ask to go on, and [account], [model] and [effort] are what that session ran on where that is known.
+ * For one that was stopped, [session] is its live session only where the server names that very session as the one
+ * stopped: where it names none or another, both are null and nothing can be changed from here.
  */
 data class Running(
     val session: String?, val account: String?, val model: String?, val effort: String?,
     val accounts: List<AccountOptions>, val queued: String? = null, val keepsContext: Set<String> = emptySet(),
+    val stopped: Boolean = false, val goesOn: String? = null,
 ) {
     fun option(account: String?, model: String?): ModelOption? = accounts.firstOrNull { it.name == account }?.models?.firstOrNull { it.id == model }
 
@@ -179,6 +192,7 @@ data class Running(
         val same = account == this.account && model == this.model
         return when {
             same && effort == this.effort -> Change(Change.Kind.None)
+            goesOn != null || stopped && !same -> Change(Change.Kind.Kept, "It goes on from where it was stopped, on this model.")
             session == null -> Change(Change.Kind.Kept, "Saved. It applies from its next session.")
             same -> Change(Change.Kind.Kept, "Applies on the next turn in this session. Nothing is lost.")
             account in keepsContext -> Change(Change.Kind.Kept, "Applies on the next turn in this session. Conversation context is kept.")
@@ -205,7 +219,7 @@ private val STRENGTH = listOf(Regex("mythos|fable"), Regex("opus|ultra|\\bpro\\b
 /** What a person runs on, gathered for a badge. [effort] is 1 to 4, or 0 when none is set. */
 data class RunsOn(val name: String, val key: String, val maker: String, val old: Boolean, val effort: Int, val effortName: String?, val account: String, val used: Int, val moved: Moved? = null)
 
-enum class AttentionKind(val words: String) { Decision("Decision"), Help("Help"), Chat("Chat"), Failure("Failure"), Notice("Notice") }
+enum class AttentionKind(val words: String) { Decision("Decision"), Help("Help"), Chat("Chat"), Failure("Failure"), Stop("Stopped"), Notice("Notice") }
 
 /** Something that waits on the reader. The list of these is ordered by what it costs to leave. */
 data class AttentionItem(val kind: AttentionKind, val address: Address, val who: String, val title: String, val detail: String)
