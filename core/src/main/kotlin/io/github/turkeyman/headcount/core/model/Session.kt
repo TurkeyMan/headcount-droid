@@ -5,6 +5,7 @@ package io.github.turkeyman.headcount.core.model
 
 /**
  * One entry of a session's record as kept: words ([kind] "text", said by [role]), a tool "call" or its "result".
+ * A newer server may keep an entry of another kind.
  * [n] tells it apart from every other entry shown. [live] marks an entry of a turn still running, and [cut] one
  * whose text was cut short.
  */
@@ -68,9 +69,23 @@ fun gathered(entries: List<RecordEntry>): List<SessionPart> {
     // In the order met: an entry of words, or the place of a step among `steps`.
     val order = mutableListOf<Any>()
     val steps = mutableListOf<Step>()
+    // The name each step was recorded under, which is none where the record gave none. A result is joined to its call
+    // by this, so one with no name is never taken for the result of a tool that is itself called "tool".
+    val recorded = mutableListOf<String>()
     for (entry in entries) {
         if (entry.kind == "text") { order += entry; continue }
-        val name = entry.name.orEmpty()
+        // An entry of a kind not known here is a step of its own, called by its kind, with what it says. It is no
+        // call's result, whatever name it carries.
+        if (entry.kind != "call" && entry.kind != "result") {
+            val kind = entry.kind.ifBlank { "entry" }
+            order += steps.size
+            steps += Step(entry.n, kind, "", entry.text, StepIs.Tool(kind, kind, "", null), entry.live)
+            recorded += ""
+            continue
+        }
+        // A record may hold a step with no name, which is shown as "tool".
+        val given = entry.name.orEmpty().ifBlank { "" }
+        val name = given.ifEmpty { "tool" }
         if (entry.kind == "call") {
             // What a script ran is recorded between the script and its result, so a step met while one is open is of it.
             val script = steps.indexOfLast { it.name == "exec" && it.output == null && it.ran != null }
@@ -78,11 +93,12 @@ fun gathered(entries: List<RecordEntry>): List<SessionPart> {
             val about = stepOf(name, entry.text)
             order += steps.size
             steps += Step(entry.n, name, entry.text, null, about, entry.live, entry.cut, ofScript = script >= 0, ran = if (name == "exec") 0 else null)
+            recorded += given
             continue
         }
-        val call = steps.indexOfLast { it.output == null && it.name == name }
-        if (call >= 0) steps[call] = steps[call].copy(output = entry.text)
-        else { order += steps.size; steps += Step(entry.n, name, "", entry.text, stepOf(name, ""), entry.live) }
+        val call = steps.indices.lastOrNull { steps[it].output == null && recorded[it] == given }
+        if (call != null) steps[call] = steps[call].copy(output = entry.text)
+        else { order += steps.size; steps += Step(entry.n, name, "", entry.text, stepOf(name, ""), entry.live); recorded += given }
     }
     val out = mutableListOf<SessionPart>()
     for (one in order) {

@@ -90,6 +90,40 @@ class SessionTest {
         assertEquals(listOf(false, true), listOf(parts[3].live, parts[4].live))
     }
 
+    @Test fun `an entry of a kind not known here is a step called by its kind, and a step with no name is still read`() {
+        val parts = gathered(listOf(
+            call(1, "Bash", """{"command":"ls"}"""),
+            // Of another kind, with no name and with the name of the call that is open: neither is taken for its result.
+            RecordEntry("2", "compaction", null, null, "Earlier turns were summed up."),
+            RecordEntry("3", "note", null, "Bash", "Kept for later."),
+            RecordEntry("4", "", null, null, "Nothing says what this is."),
+            result(5, "Bash", "a.txt"),
+            // A call and a result that carry no name are a step all the same, and are joined.
+            RecordEntry("6", "call", null, null, """{"path":"a.txt"}"""),
+            RecordEntry("7", "result", null, "", "read"),
+            RecordEntry("8", "result", null, null, "nobody asked")))
+        val steps = (parts.single() as SessionPart.Steps).steps
+        assertEquals(listOf("Bash" to "a.txt", "compaction" to "Earlier turns were summed up.", "note" to "Kept for later.", "entry" to "Nothing says what this is.", "tool" to "read", "tool" to "nobody asked"),
+            steps.map { it.name to it.output })
+        assertEquals(listOf(StepIs.Tool("compaction", "compaction", "", null), StepIs.Tool("note", "note", "", null), StepIs.Tool("entry", "entry", "", null)), steps.subList(1, 4).map { it.about })
+        assertEquals("shell, compaction, note, entry, tool ×2", (parts.single() as SessionPart.Steps).names)
+        // One still coming in is marked as the rest of what is.
+        assertTrue(gathered(listOf(RecordEntry("live:1", "compaction", null, null, "Summing up…", live = true))).single().live)
+        // A tool that is itself called "tool" is not one with no name: each result goes to its own call, in either order.
+        val named = call(1, "tool", "named")
+        val nameless = RecordEntry("2", "call", null, null, "nameless")
+        for (first in listOf(true, false)) {
+            val results = listOf(RecordEntry("3", "result", null, null, "for the nameless"), result(4, "tool", "for the named"))
+            val both = (gathered(listOf(named, nameless) + if (first) results else results.reversed()).single() as SessionPart.Steps).steps
+            assertEquals(listOf(Triple("tool", "named", "for the named"), Triple("tool", "nameless", "for the nameless")), both.map { Triple(it.name, it.input, it.output) })
+        }
+        // With only one of the two results in, the other call still waits.
+        val waiting = (gathered(listOf(named, nameless, RecordEntry("3", "result", null, "", "for the nameless"))).single() as SessionPart.Steps).steps
+        assertEquals(listOf("named" to null, "nameless" to "for the nameless"), waiting.map { it.input to it.output })
+        val other = (gathered(listOf(named, nameless, result(3, "tool", "for the named"))).single() as SessionPart.Steps).steps
+        assertEquals(listOf("named" to "for the named", "nameless" to null), other.map { it.input to it.output })
+    }
+
     @Test fun `what a script ran is counted on it and marked as of it`() {
         val parts = gathered(listOf(call(1, "exec", "run()"), call(2, "Bash", """{"command":"ls"}"""), result(3, "Bash", "a"), result(4, "exec", "done"), call(5, "Bash", """{"command":"pwd"}""")))
         val steps = (parts.single() as SessionPart.Steps).steps
