@@ -76,6 +76,7 @@ import io.github.turkeyman.headcount.core.model.gathered
 import io.github.turkeyman.headcount.core.model.Running
 import io.github.turkeyman.headcount.core.model.Message
 import io.github.turkeyman.headcount.core.model.ModelInfo
+import io.github.turkeyman.headcount.core.model.Moved
 import io.github.turkeyman.headcount.core.model.Person
 import io.github.turkeyman.headcount.core.model.PersonKind
 import io.github.turkeyman.headcount.core.model.Pull
@@ -182,6 +183,7 @@ class SampleCompany : Company {
             RecordEntry("3", "text", "assistant", null, "The failing case is the reconnect path. I'll read the stream code first."),
             RecordEntry("4", "call", null, "Read", """{"file_path":"src/stream.ts"}"""),
             RecordEntry("5", "result", null, "Read", "export function stream(url) {\n  // reconnects after a drop\n}"),
+        ) + listOfNotNull(state.value.person(handle)?.moved?.let { RecordEntry("5.5", "model_moved", "host", null, "", moved = it) }) + listOf(
             RecordEntry("6", "call", null, "Bash", """{"command":"npm test -- stream","description":"Run the stream tests"}"""),
             RecordEntry("7", "result", null, "Bash", "14 passed, 2 failed\n  replay depth: expected 50, got 0"),
             RecordEntry("8", "call", null, "mcp__harness__ticket_update", """{"ticket":"$ticket","now":"Two tests fail on replay depth"}"""),
@@ -645,7 +647,8 @@ private fun people(): List<Person> = listOf(
     agent("morgan", "Morgan", "Engineering manager", AgentState.Working, "manu", WORK, "Opus 5.5", Effort.High, "Running the merge train", listOf("T-412"), listOf("186", "7")),
     agent("riley", "Riley", "Server maintainer", AgentState.NeedsInput, "morgan", WORK, "Fable 5.2", Effort.Max, "Needs a decision: replay depth", listOf("T-425"), unread = 2),
     agent("steve", "Steve", "Epic lead", AgentState.Working, "morgan", SPARE, "Fable 5.2", Effort.High, "Building the workspace frame", listOf("T-428", "T-437"), listOf("9")),
-    agent("ada", "Ada", "Coder", AgentState.NeedsInput, "steve", WORK, "Sonnet 5.5", Effort.Medium, "Asked for help: a staging test account", listOf("T-431"), listOf("186"), unread = 1),
+    agent("ada", "Ada", "Coder", AgentState.NeedsInput, "steve", WORK, "Sonnet 5.5", Effort.Medium, "Asked for help: a staging test account", listOf("T-431"), listOf("186"), unread = 1)
+        .copy(moved = Moved("Opus 5.5", "Sonnet 5.5", "claude", "safeguards", detail = "The request was flagged by a safety classifier and answered by another model.")),
     agent("quinn", "Quinn", "Reviewer", AgentState.Paused, "morgan", GPT, "Sol", Effort.High, "Paused: weekly limit reached, resumes in 3 h", warmth = Warmth.Cold),
     agent("jules", "Jules", "Coder", AgentState.Failed, "steve", SPARE, "Haiku 4.5", Effort.Low, "Could not start: no account available", listOf("T-433")),
     Person("sasha", "Sasha", "Designer", PersonKind.Human, AgentState.Human, "manu"),

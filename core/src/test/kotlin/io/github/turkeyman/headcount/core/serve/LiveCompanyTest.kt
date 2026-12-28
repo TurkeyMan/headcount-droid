@@ -50,6 +50,7 @@ import io.github.turkeyman.headcount.core.model.ProofRun
 import io.github.turkeyman.headcount.core.model.SignOff
 import io.github.turkeyman.headcount.core.settings.Input
 import io.github.turkeyman.headcount.core.model.Memory
+import io.github.turkeyman.headcount.core.model.Moved
 import io.github.turkeyman.headcount.core.settings.Field
 import io.github.turkeyman.headcount.core.memoryForm
 import io.github.turkeyman.headcount.core.articleForm
@@ -120,6 +121,11 @@ class LiveCompanyTest {
 
     // Whether the server runs as many agents as it can, so that one who is to start has to wait.
     @Volatile private var crowded = false
+    // Whether the server tells of models the provider moved agents to: Morgan in full, Ada with one that is no move, and the reader, who is no agent.
+    @Volatile private var moved = false
+    // Whether the move it tells of on Morgan was for one turn only.
+    @Volatile private var movedForATurn = false
+    private val MOVED = """{"from":"claude-fable-5","to":"claude-opus-5","by":"claude","reason":"safeguards","text":"Moved by Claude","detail":"Flagged by a classifier","lasts":"session"}"""
     private val state = """{"me":"manu","stopped":2,"unread":3,
       "decisions":[{"id":"D-7","kind":"decision","from":"@riley","ticket":"T-3","question":"Which way?","options":["Left","Right"],"status":"open","asked_at":"2026-01-01T10:00:00Z","card":"card-1","why_yours":"You own it","context":null}],
       "accounts":[{"name":"main","provider":"claude","windows":[{"key":"k","duration_ms":18000000,"label":"5-hour","used_pct":16.4,"resets_at":"2026-01-01T13:00:00+00:00"},{"key":"f","label":"Fable","used_pct":95,"resets_at":"2026-01-03T12:00:00+00:00"},{"key":"g","label":"Credit","used_pct":40,"resets_at":null}]}],
@@ -140,7 +146,9 @@ class LiveCompanyTest {
                     path == "/api/auth/login" -> ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}""")
                     path == "/api/auth/me" -> ok("""{"id":7}""")
                     path == "/api/company/acme/conversation-page?mode=discover&query=the%20walrus&limit=40" -> { posted += "discover" to path; ok("""{"rows":[{"id":"C-7","title":"Between the two of them","summary":"Is the walrus still in the footer?"}],"hasMore":false}""") }
-                    path == "/api/company/acme/state" -> ok(state.replace("{\"me\":", "{\"places\":{\"taken\":${if (crowded) 3 else 1},\"of\":3},\"me\":").let { if (crowded) it.replace("\"state\":\"sleeping\"", "\"state\":\"queued\"") else it })
+                    path == "/api/company/acme/state" -> ok(state.replace("{\"me\":", "{\"places\":{\"taken\":${if (crowded) 3 else 1},\"of\":3},\"me\":").let { if (crowded) it.replace("\"state\":\"sleeping\"", "\"state\":\"queued\"") else it }
+                        .let { if (!moved) it else it.replace("\"warmth\":{\"state\":\"cold\"}", "\"warmth\":{\"state\":\"cold\"},\"model_moved\":${if (movedForATurn) MOVED.replace("\"lasts\":\"session\"", "\"lasts\":\"turn\"") else MOVED}").replace("\"warmth\":null", "\"warmth\":null,\"model_moved\":{\"from\":\"gpt-sol\",\"to\":\"gpt-sol\"}")
+                            .replace("\"state\":\"human\"", "\"state\":\"human\",\"model_moved\":$MOVED") })
                     path == "/api/company/acme/burn?scope=company&window=7d" -> ok("""{"bucket_s":86400,"scope":{"kind":"company","ref":null,"label":"Acme"},
                         "totals":{"turns":1210,"unpriced_turns":3,"claude":{"turns":900,"api_key":{"turns":100,"usd":12.5},"signin":{"turns":800,"usd":230.25},"unknown":{"turns":0,"usd":null}},
                           "codex_estimate":{"turns":300,"covered_turns":290,"usd":41},"agy_estimate":{"turns":7,"estimated_turns":0,"usd":null},"other_reported":[{"runtime":"aider","usd":0.004}],
@@ -202,6 +210,10 @@ class LiveCompanyTest {
                         "depends_on":[{"ref":"T-2"}],"code_refs":[{"id":4,"version":2,"pr_url":"https://github.com/o/r/pull/12","branch":"refs/heads/build","title":null}],"log":{"total":1,"entries":[{"at":"2026-01-01T09:00:00Z","by":"@ada","body":"started"}]}}""")
                     path == "/api/company/acme/session/S-9/record?tail=300" -> ok("""{"total":9,"entries":[{"n":5,"kind":"text","role":"user","name":null,"text":"Go on"},{"n":6,"kind":"call","role":null,"name":"Bash","text":"{\"command\":\"npm test\"}"},{"n":7,"kind":"result","role":null,"name":"Bash","text":"ok"},{"n":8,"kind":"text","role":"assistant","name":null,"text":"Done"}],"live":{"omitted":2,"entries":[{"key":"k1","kind":"call","name":"Read","text":"a.kt","truncated":true}]}}""")
                     path == "/api/company/acme/session/S-9/notices?limit=50" -> ok("""{"more":true,"notices":[{"id":31,"kind":"notice","text":"T-3 was moved.","urgent":true,"state":"waiting","received_at":"2026-01-01T09:00:00Z"},{"id":30,"kind":"typed","from":"@manu","text":"Stop","state":"taken","entry":null,"live_key":null,"received_at":"2026-01-01T11:59:00Z"},{"id":29,"kind":"notice","text":"Old","state":"taken","entry":4,"received_at":"2026-01-01T11:59:00Z"}]}""")
+                    path == "/api/company/acme/session/S-8/record?tail=300" && moved -> ok("""{"total":3,"entries":[{"n":1,"kind":"text","role":"assistant","name":null,"text":"Earlier"},
+                        {"n":2,"kind":"model_moved","role":"host","name":null,"text":"Fell back","from":null,"to":"claude-sonnet-5","by":"claude","reason":"overload","detail":"529 overloaded","lasts":"turn"},
+                        {"n":3,"kind":"model_moved","role":"host","name":null,"text":"Nothing to tell","to":""}],
+                        "live":{"entries":[{"key":"k2","kind":"model_moved","role":"host","name":null,"text":"Moved by Claude","from":"claude-fable-5","to":"claude-opus-5","lasts":"session"}]}}""")
                     path == "/api/company/acme/session/S-8/record?tail=300" -> ok("""{"total":1,"entries":[{"n":1,"kind":"text","role":"assistant","name":null,"text":"Earlier"}]}""")
                     path == "/api/company/acme/staff/ada/activity" -> ok("""{"member":"ada","events":[{"id":2,"at":"2026-01-01T11:30:00Z","summary":"T-3: half done","refs":["T-3"]},{"id":1,"at":"2026-01-01T09:00:00Z","summary":"Started T-3","refs":["T-3"]}],"older":null}""")
                     path == "/api/company/acme/attachment/A-4" -> MockResponse().setBody(okio.Buffer().write(byteArrayOf(-119, 80, 78, 71, 0, -1)))
@@ -1052,6 +1064,31 @@ class LiveCompanyTest {
         assertEquals(listOf("11:30" to "T-3: half done", "09:00" to "Started T-3"), company.activity("ada").first().map { it.at to it.text })
         assertEquals(listOf<Byte>(-119, 80, 78, 71, 0, -1), company.image("A-4")!!.toList())
         assertNull(company.image("A-5"))
+    }
+
+    @Test fun `a model the provider moved an agent to is told on the agent and in its session, and only where the server tells of one`() = runBlocking {
+        assertEquals(listOf(null, null, null), open().snapshot.value.let { now -> listOf("manu", "morgan", "ada").map { now.person(it)!!.moved } })
+        moved = true
+        val company = open()
+        val now = company.snapshot.value
+        val told = Moved("claude-fable-5", "claude-opus-5", "claude", "safeguards", "Moved by Claude", "Flagged by a classifier")
+        // The same model on both sides is no move, and the reader is no agent.
+        assertEquals(listOf(null, told, null), listOf("manu", "morgan", "ada").map { now.person(it)!!.moved })
+        assertEquals("Moved from claude-fable-5 to claude-opus-5: Claude's safeguards flagged a request", told.says)
+        now.runsOn(now.person("morgan")!!)?.let { assertEquals(told, it.moved) }
+        // In the record it stands where it happened. One that names no model is an entry of a kind not known, as any other.
+        val parts = company.sessionRead("ada", "S-8").parts
+        val turn = Moved(null, "claude-sonnet-5", "claude", "overload", "Fell back", "529 overloaded", turn = true)
+        assertEquals(listOf(SessionPart.Said("1", "Earlier"), SessionPart.Moved("2", turn),
+            SessionPart.Steps("3", listOf(Step("3", "model_moved", "", "Nothing to tell", StepIs.Tool("model_moved", "model_moved", "", null))))), parts.take(3))
+        assertEquals("Answered by claude-sonnet-5 for one turn: the model chosen was overloaded", turn.says)
+        // One of a turn still running is read the same way.
+        assertEquals(listOf(SessionPart.Moved("live:k2", Moved("claude-fable-5", "claude-opus-5", text = "Moved by Claude"), live = true)), parts.drop(3))
+        // One for a single turn changes nothing after it: it is not told of the agent, and still stands in the record.
+        movedForATurn = true
+        val after = open()
+        assertEquals(listOf(null, null, null), listOf("manu", "morgan", "ada").map { after.snapshot.value.person(it)!!.moved })
+        assertEquals(SessionPart.Moved("2", turn), after.sessionRead("ada", "S-8").parts[1])
     }
 
     @Test fun `what an agent runs on is read with what it could, and a change is carried out the way it calls for`() = runBlocking {

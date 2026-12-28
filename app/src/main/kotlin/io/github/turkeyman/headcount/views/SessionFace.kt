@@ -238,6 +238,7 @@ private fun SessionPart.holds(q: String): Boolean = when (this) {
     is SessionPart.Said -> text.contains(q, ignoreCase = true)
     is SessionPart.Told -> text.contains(q, ignoreCase = true)
     is SessionPart.Act -> step.holds(q)
+    is SessionPart.Moved -> moved.says.contains(q, ignoreCase = true) || moved.detail?.contains(q, ignoreCase = true) == true
     is SessionPart.Steps -> steps.any { it.holds(q) }
 }
 
@@ -413,6 +414,15 @@ private fun PartView(part: SessionPart, prefix: String, r: Reading) {
     when (part) {
         is SessionPart.Said -> Markdown(part.text, r.open)
         is SessionPart.Told -> ToldView(part, prefix, r)
+        // What the provider said of the move may be long: it stands under the line.
+        is SessionPart.Moved -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.width(3.dp).fillMaxHeight().background(c.waiting))
+            Icon("handover", c.waiting, Modifier.padding(top = 2.dp), 14.dp)
+            Column(Modifier.weight(1f)) {
+                RefText(part.moved.says, r.open, style = Hc.type.small)
+                part.moved.detail?.let { RefText(it, r.open, style = Hc.type.small, color = c.ink2) }
+            }
+        }
         is SessionPart.Act -> when (val about = part.step.about) {
             is StepIs.Said -> {
                 val chat = CHAT.matches(about.to)

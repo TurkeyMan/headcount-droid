@@ -43,6 +43,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
@@ -145,15 +149,20 @@ fun Avatar(person: Person, warmth: Warmth? = null, size: Dp = 30.dp) {
 /**
  * What an agent runs on, as a badge read at a glance: the colour is the maker and the sign is the model, the badge
  * fills from the bottom with the effort, an older model is faint, and a mark at the corner warns that the account in
- * use is near or at its limit. Its description says all of it in words.
+ * use is near or at its limit. One the provider moved the agent to by itself is ringed, unless [ring] is off because
+ * what stands around it says so already. Its description says all of it in words.
  */
 @Composable
-fun ModelBadge(runs: RunsOn, working: Boolean = false, size: Dp = 22.dp) {
+fun ModelBadge(runs: RunsOn, working: Boolean = false, size: Dp = 22.dp, ring: Boolean = true) {
     val c = Hc.colors
     val maker = c.maker(runs.maker).let { if (runs.old) it.copy(alpha = 0.55f) else it }
     val words = "${runs.name}, ${runs.effortName ?: "default"} effort" + (if (working) ", working" else "") +
-        when { runs.used >= 100 -> ", account at its limit"; runs.used >= 90 -> ", account near its limit"; else -> "" }
-    Box(Modifier.size(size).semantics { contentDescription = words }) {
+        when { runs.used >= 100 -> ", account at its limit"; runs.used >= 90 -> ", account near its limit"; else -> "" } + (runs.moved?.let { ". " + it.says } ?: "")
+    val ringed = if (runs.moved == null || !ring) Modifier else Modifier.drawBehind {
+        val out = 3.dp.toPx()
+        drawRect(c.waiting, Offset(-out, -out), Size(this.size.width + 2 * out, this.size.height + 2 * out), style = Stroke(1.5.dp.toPx()))
+    }
+    Box(Modifier.size(size).then(ringed).semantics { contentDescription = words }) {
         Box(Modifier.fillMaxSize().border(1.5.dp, maker, Shape).clip(Shape), contentAlignment = Alignment.BottomCenter) {
             Box(Modifier.fillMaxWidth().fillMaxHeight(runs.effort / 4f).background(maker.copy(alpha = 0.26f)))
             Icon(runs.key, maker, Modifier.align(Alignment.Center), size = size - 6.dp)

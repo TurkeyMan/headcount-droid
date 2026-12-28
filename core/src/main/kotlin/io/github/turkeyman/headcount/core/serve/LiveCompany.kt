@@ -29,6 +29,7 @@ import io.github.turkeyman.headcount.core.model.Running
 import io.github.turkeyman.headcount.core.model.Person
 import io.github.turkeyman.headcount.core.model.Arriving
 import io.github.turkeyman.headcount.core.model.RecordEntry
+import io.github.turkeyman.headcount.core.model.movedOf
 import io.github.turkeyman.headcount.core.settings.SettingsPage
 import io.github.turkeyman.headcount.core.model.ReviewRound
 import io.github.turkeyman.headcount.core.model.TicketLink
@@ -262,6 +263,8 @@ class LiveCompany private constructor(
                 warmth = (s["warmth"] as? JsonObject)?.let {
                     when (it.text("state")) { "warm" -> Warmth.Warm; "cold" -> Warmth.Cold; "none" -> Warmth.None; "unknown" -> Warmth.Unknown; else -> Warmth.Unsure }
                 },
+                // An answer by another model for one turn changes nothing after it: it is told in the record, not of the agent.
+                moved = if (human) null else movedOf(s["model_moved"])?.takeUnless { it.turn },
             )
         }
     }
@@ -370,12 +373,15 @@ class LiveCompany private constructor(
         return recordOf(row, rows, client.read(this.id, "session/$id/record?tail=300").obj(), null)
     }
 
+    /** The move to another model that an entry of a record tells of, where it is one that does. One that is not well formed is left to be read as any entry of a kind not known. */
+    private fun moveIn(entry: JsonObject) = if (entry.text("kind") == "model_moved") movedOf(entry) else null
+
     private fun recordOf(row: JsonObject, rows: List<JsonObject>, record: JsonObject, notices: JsonObject?): SessionRecord {
         val status = { one: JsonObject -> one.text("status").let { if (it == "running") "working" else it } }
-        val saved = record.list("entries").map { RecordEntry(it.text("n"), it.text("kind"), it.textOrNull("role"), it.textOrNull("name"), it.text("text")) }
+        val saved = record.list("entries").map { RecordEntry(it.text("n"), it.text("kind"), it.textOrNull("role"), it.textOrNull("name"), it.text("text"), moved = moveIn(it)) }
         // A turn still running is read apart from what is saved, and follows it: its entries are known by their own keys.
         val live = record["live"] as? JsonObject
-        val running = live?.list("entries").orEmpty().map { RecordEntry("live:" + it.text("key"), it.text("kind"), it.textOrNull("role"), it.textOrNull("name"), it.text("text"), live = true, cut = it.flag("truncated")) }
+        val running = live?.list("entries").orEmpty().map { RecordEntry("live:" + it.text("key"), it.text("kind"), it.textOrNull("role"), it.textOrNull("name"), it.text("text"), live = true, cut = it.flag("truncated"), moved = moveIn(it)) }
         // What the record does not show yet: a notice still waiting for the agent, and one it has taken that is not
         // written down yet. Some programs never say where a notice landed; one taken long ago is in the record already.
         val arriving = notices?.list("notices").orEmpty().filter { one ->

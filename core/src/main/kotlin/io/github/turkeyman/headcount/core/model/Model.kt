@@ -71,6 +71,8 @@ data class Person(
     val pool: String? = null,
     /** Whether they have a session that is live now. */
     val live: Boolean = false,
+    /** Set while the provider has moved them to another model than was chosen, which lasts until someone chooses again. */
+    val moved: Moved? = null,
 )
 
 /** A ticket that is blocked: [why], in its holder's words, and [asks], who or what can settle it. */
@@ -188,7 +190,7 @@ fun modelStrength(id: String): Double {
 private val STRENGTH = listOf(Regex("mythos|fable"), Regex("opus|ultra|\\bpro\\b|-pro"), Regex("sonnet|codex|gpt-[\\d.]+$|gemini-[\\d.]+$"), Regex("haiku|flash|mini"), Regex("lite|nano"))
 
 /** What a person runs on, gathered for a badge. [effort] is 1 to 4, or 0 when none is set. */
-data class RunsOn(val name: String, val key: String, val maker: String, val old: Boolean, val effort: Int, val effortName: String?, val account: String, val used: Int)
+data class RunsOn(val name: String, val key: String, val maker: String, val old: Boolean, val effort: Int, val effortName: String?, val account: String, val used: Int, val moved: Moved? = null)
 
 enum class AttentionKind(val words: String) { Decision("Decision"), Help("Help"), Chat("Chat"), Failure("Failure"), Notice("Notice") }
 

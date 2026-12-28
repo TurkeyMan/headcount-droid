@@ -9,7 +9,9 @@ package io.github.turkeyman.headcount.core.model
  * [n] tells it apart from every other entry shown. [live] marks an entry of a turn still running, and [cut] one
  * whose text was cut short.
  */
-data class RecordEntry(val n: String, val kind: String, val role: String?, val name: String?, val text: String, val live: Boolean = false, val cut: Boolean = false)
+data class RecordEntry(val n: String, val kind: String, val role: String?, val name: String?, val text: String, val live: Boolean = false, val cut: Boolean = false,
+    /** Set on an entry that tells of a move to another model by the provider. */
+    val moved: Moved? = null)
 
 /**
  * A tool an agent called: what it gave it and what came back. [output] is null until it has. [ofScript] marks a
@@ -31,6 +33,8 @@ sealed interface SessionPart {
     data class Told(override val n: String, val text: String, val read: io.github.turkeyman.headcount.core.model.Told?, override val live: Boolean = false) : SessionPart
     /** What the agent said in the session. */
     data class Said(override val n: String, val text: String, override val live: Boolean = false) : SessionPart
+    /** That the provider moved the agent to another model, where it happened. */
+    data class Moved(override val n: String, val moved: io.github.turkeyman.headcount.core.model.Moved, override val live: Boolean = false) : SessionPart
     /** A step that stands on its own where it was taken: words sent to someone, a line on where the work stands, or the note left on stopping. */
     data class Act(val step: Step) : SessionPart { override val n get() = step.n; override val live get() = step.live }
     /** A stretch of steps, shown as one line until unfolded. */
@@ -63,7 +67,7 @@ data class SessionRecord(
 /**
  * Entries gathered for reading. Each call is joined to its result and described; words sent to someone, a line on
  * where the work stands and the note left on stopping stand on their own where they were written, unless they
- * failed; each other stretch of steps becomes one group.
+ * failed, as does a move to another model by the provider; each other stretch of steps becomes one group.
  */
 fun gathered(entries: List<RecordEntry>): List<SessionPart> {
     // In the order met: an entry of words, or the place of a step among `steps`.
@@ -73,7 +77,7 @@ fun gathered(entries: List<RecordEntry>): List<SessionPart> {
     // by this, so one with no name is never taken for the result of a tool that is itself called "tool".
     val recorded = mutableListOf<String>()
     for (entry in entries) {
-        if (entry.kind == "text") { order += entry; continue }
+        if (entry.kind == "text" || entry.moved != null) { order += entry; continue }
         // An entry of a kind not known here is a step of its own, called by its kind, with what it says. It is no
         // call's result, whatever name it carries.
         if (entry.kind != "call" && entry.kind != "result") {
@@ -103,6 +107,7 @@ fun gathered(entries: List<RecordEntry>): List<SessionPart> {
     val out = mutableListOf<SessionPart>()
     for (one in order) {
         if (one is RecordEntry) {
+            if (one.moved != null) { out += SessionPart.Moved(one.n, one.moved, one.live); continue }
             out += if (one.role == "assistant") SessionPart.Said(one.n, one.text, one.live) else SessionPart.Told(one.n, one.text, toldOf(one.text), one.live)
             continue
         }

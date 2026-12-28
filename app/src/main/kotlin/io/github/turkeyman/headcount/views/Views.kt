@@ -465,13 +465,30 @@ private fun AgentHeader(now: Snapshot, person: Person, open: (Address) -> Unit, 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill(person.state.words, person.state.tone)
             // What it runs on is a button: it opens the choice of model, account and effort.
-            Row(Modifier.weight(1f).heightIn(min = Dim.touch).tap(label = "Change what ${person.name} runs on", enabled = person.state != AgentState.Retired, onTap = onRunsOn), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (runs != null) ModelBadge(runs, working = person.state == io.github.turkeyman.headcount.core.model.AgentState.Working, size = 20.dp)
-                T(if (runs != null) listOfNotNull(runs.name, runs.effortName, runs.account).joinToString(" · ") else "Choose a model", Modifier.weight(1f), Hc.type.small, c.ink2)
+            // A model the provider moved the agent to by itself stands out, and says so under it, until someone chooses again.
+            val moved = person.moved
+            Row(Modifier.weight(1f).heightIn(min = Dim.touch).then(if (moved == null) Modifier else Modifier.background(c.waitingSoft, Shape).border(1.dp, c.waiting, Shape))
+                .tap(label = "Change what ${person.name} runs on", enabled = person.state != AgentState.Retired, onTap = onRunsOn).padding(horizontal = if (moved == null) 0.dp else 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (runs != null) ModelBadge(runs, working = person.state == io.github.turkeyman.headcount.core.model.AgentState.Working, size = 20.dp, ring = false)
+                T(if (runs != null) listOfNotNull(runs.name, runs.effortName, runs.account).joinToString(" · ") else "Choose a model", Modifier.weight(1f), Hc.type.small, if (moved == null) c.ink2 else c.ink)
                 Icon("down", c.ink3, size = 16.dp)
             }
             // Its standing in the company: retiring it, bringing it back, deleting it.
             if (onMore != null) IconButton("more", "More for ${person.name}", onTap = onMore)
+        }
+        // Why the provider moved it, under the choice. What the provider itself said of it is shown for the asking.
+        person.moved?.let { moved ->
+            var said by remember(moved) { mutableStateOf(false) }
+            val detail = moved.detail
+            Column(Modifier.fillMaxWidth().then(if (detail == null) Modifier else Modifier.tap(label = if (said) "Hide what the provider said" else "Show what the provider said") { said = !said })) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon("handover", c.waiting, size = 14.dp)
+                    T(moved.says, Modifier.weight(1f), Hc.type.small, c.waiting, lines = 3)
+                    if (detail != null) Icon("down", c.ink3, Modifier.rotate(if (said) 180f else 0f), 16.dp)
+                }
+                if (said && detail != null) T(detail, Modifier.padding(start = 20.dp, top = 4.dp), Hc.type.small, c.ink2, lines = 12)
+            }
         }
         // [withdrawing] is "" while the withdrawal is on its way, and the reason when it was refused.
         if (queued != null) Row(Modifier.fillMaxWidth().background(c.waitingSoft, Shape).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
