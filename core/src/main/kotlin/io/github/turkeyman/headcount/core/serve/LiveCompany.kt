@@ -67,6 +67,7 @@ import io.github.turkeyman.headcount.core.model.gathered
 import io.github.turkeyman.headcount.core.model.promptParts
 import io.github.turkeyman.headcount.core.model.modelStrength
 import io.github.turkeyman.headcount.core.model.PersonKind
+import io.github.turkeyman.headcount.core.model.stopOf
 import io.github.turkeyman.headcount.core.model.Pull
 import io.github.turkeyman.headcount.core.model.Snapshot
 import io.github.turkeyman.headcount.core.model.TicketDetail
@@ -201,7 +202,7 @@ class LiveCompany private constructor(
             unreadNotices = state.value("unread")?.content?.toIntOrNull(),
             roles = state.list("org").map { Pool(it.text("slug"), it.textOrNull("title") ?: it.text("slug")) },
             pools = state.list("org").filter { it.text("kind") == "worker" }.map { Pool(it.text("slug"), it.textOrNull("title") ?: it.text("slug")) },
-            attention = decisions.map(::asked) + notices(inbox),
+            attention = decisions.map(::asked) + stopped(state, people) + notices(inbox),
             decisions = decisions.map { Decision(it.text("id"), it.text("from").removePrefix("@"), it.textOrNull("ticket"), it.text("question"), it.strings("options"),
                 "for " + span(it.text("asked_at")), listOfNotNull(it.textOrNull("why_yours"), it.textOrNull("context")).joinToString("\n\n")) },
             chats = chats,
@@ -230,6 +231,8 @@ class LiveCompany private constructor(
         val above = state.list("org").associate { it.text("slug") to it.textOrNull("reports_to") }
         val holders = staff.flatMap { s -> s.list("positions").map { it.text("slug") to s.text("handle") } }.groupBy({ it.first }, { it.second })
         val providers = state.list("accounts").associate { it.text("name") to it.text("provider") }
+        // The session of one its provider stopped is told on the agent or among what waits on the reader.
+        val stops = state.list("provider_stops").associate { it.text("staff").removePrefix("@") to stopOf(it) }
 
         // Whoever holds the nearest position above that anyone holds. Someone with nobody above is put under the
         // reader, so that everyone in the company can be found in the reader's team.
@@ -248,6 +251,8 @@ class LiveCompany private constructor(
             val human = s.text("kind") == "human"
             val model = (s["model"] as? JsonObject)
             val runtime = model?.textOrNull("runtime")
+            val stop = if (human || s.text("state") != "flagged") null
+                else stopOf(s["provider_stop"]).let { told -> told.copy(session = told.session ?: stops[s.text("handle")]?.session, since = told.at?.let(::ago)) }
             Person(
                 handle = s.text("handle"),
                 name = s.textOrNull("display") ?: s.text("name"),
@@ -258,6 +263,7 @@ class LiveCompany private constructor(
                     "working" -> AgentState.Working
                     "needs_input" -> AgentState.NeedsInput
                     "failed" -> AgentState.Failed
+                    "flagged" -> AgentState.Flagged
                     "paused", "pausing", "held" -> AgentState.Paused
                     "stopped" -> AgentState.Stopped
                     else -> AgentState.Sleeping
@@ -266,10 +272,11 @@ class LiveCompany private constructor(
                 live = s.flag("live"),
                 pausing = s.text("state") == "pausing",
                 held = s.text("state") == "held",
+                stop = stop,
                 reportsTo = manager(s),
                 account = accounts.firstOrNull { providers[it.name] == runtime }?.name,
                 model = model?.textOrNull("name"),
-                doing = (s["start_error"] as? JsonObject)?.textOrNull("reason") ?: full?.takeIf { !human && s.text("state") == "queued" }?.let { "Waiting for a free place ($it)" } ?: s.textOrNull("now") ?: s.textOrNull("ticket_title"),
+                doing = (s["start_error"] as? JsonObject)?.textOrNull("reason") ?: stop?.says ?: full?.takeIf { !human && s.text("state") == "queued" }?.let { "Waiting for a free place ($it)" } ?: s.textOrNull("now") ?: s.textOrNull("ticket_title"),
                 tickets = listOfNotNull(s.textOrNull("ticket")),
                 prs = s.list("pr_links").map { it.text("number") },
                 warmth = (s["warmth"] as? JsonObject)?.let {
@@ -319,6 +326,14 @@ class LiveCompany private constructor(
         SIGNS.firstOrNull { model.contains(it, ignoreCase = true) } ?: when (accounts.firstOrNull { it.name == account }?.maker) { "OpenAI" -> "sol"; "Google" -> "carbon"; else -> "sonnet" }
 
     // ----- what waits on the reader -----
+
+    /** Those a provider stopped who answer to the reader: each waits for a person, and leads to the agent's chat. */
+    private fun stopped(state: JsonObject, people: List<Person>): List<AttentionItem> = state.list("provider_stops").mapNotNull { one ->
+        val who = (one["staff"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.removePrefix("@")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val stop = stopOf(one)
+        who to AttentionItem(AttentionKind.Stop, Address.chatWith(who), who, "${people.firstOrNull { it.handle == who }?.name ?: who} was stopped by ${stop.provider ?: "its provider"}",
+            listOfNotNull(stop.doing, stop.at?.let(::ago)).joinToString(" · ").ifEmpty { "This may be a false alarm" })
+    }.toMap().values.toList()
 
     private fun asked(d: JsonObject) = AttentionItem(if (d.text("kind") == "assistance") AttentionKind.Help else AttentionKind.Decision, Address.decision(d.text("id")),
         d.text("from").removePrefix("@"), d.text("question"), listOfNotNull("Asked ${ago(d.text("asked_at"))}", d.textOrNull("ticket")).joinToString(" · "))
@@ -483,9 +498,14 @@ class LiveCompany private constructor(
         val active = detail["active"] as? JsonObject
         val resolved = detail["resolved"] as? JsonObject
         val effortNow = active?.get("effort") as? JsonObject
-        val account = if (active != null) active.textOrNull("account") else resolved?.textOrNull("account")
-        val model = if (active != null) active.textOrNull("model") else resolved?.textOrNull("model")
-        val effort = if (active != null) effortNow?.textOrNull("value") else detail.textOrNull("effort")
+        // One whose session failed when its provider stopped it has none alive to change: another model goes with the ask to
+        // go on. What is chosen is told apart from what that session ran on, which need not be what is saved for the agent.
+        val stop = snapshot.value.person(handle)?.stop
+        val failed = if (active != null) null else stop?.session
+        val ran = failed?.let { session -> detail.list("sessions").firstOrNull { it.text("id") == session } }?.takeIf { it.textOrNull("model") != null }
+        val account = if (active != null) active.textOrNull("account") else if (ran != null) ran.textOrNull("account") else resolved?.textOrNull("account")
+        val model = if (active != null) active.textOrNull("model") else if (ran != null) ran.textOrNull("model") else resolved?.textOrNull("model")
+        val effort = if (active != null) effortNow?.textOrNull("value") else if (ran != null) (ran["effort"] as? JsonObject)?.textOrNull("value") else detail.textOrNull("effort")
         val usualOf = { on: String, id: String ->
             catalogue.firstOrNull { it.text("name") == on }?.let { it["usage"] as? JsonObject }?.list("models")?.firstOrNull { it.text("id") == id }?.textOrNull("default_effort")
                 ?: effortNow?.textOrNull("default_effort").takeIf { on == account && id == model }
@@ -495,8 +515,9 @@ class LiveCompany private constructor(
         val names = (known.keys + models.flatMap { it.strings("accounts") }).distinct().filter { name -> models.any { name in it.strings("accounts") } }
         val switching = detail.list("sessions").firstOrNull { it.text("id") == active?.textOrNull("session") }?.get("switching") as? JsonObject
         val target = { to: JsonObject -> (to.textOrNull("model") ?: "its default model") + (to.textOrNull("account")?.let { " on $it" } ?: "") }
+        // A live session of one that was stopped is changed only where the server names that very session as the stopped one.
         return Running(
-            active?.textOrNull("session"), account, model, effort,
+            active?.textOrNull("session")?.takeIf { stop == null || it == stop.session }, account, model, effort,
             names.map { name ->
                 val offered = models.filter { name in it.strings("accounts") }
                 AccountOptions(name, known[name]?.maker ?: MAKERS[offered.first().text("provider")] ?: offered.first().text("provider"), known[name]?.fullest?.used,
@@ -509,12 +530,18 @@ class LiveCompany private constructor(
             (switching?.get("pending") as? JsonObject)?.let { "A swap to ${target(it)} is queued for its next turn." }
                 ?: (switching?.get("handover") as? JsonObject)?.let { "A handover to ${target(it)} is waiting for the agent's brief." },
             (options["agy_same_sign_in"] as? JsonObject)?.strings(account.orEmpty()).orEmpty().toSet(),
+            stopped = stop != null, goesOn = failed,
         )
     }
 
     override suspend fun runOn(handle: String, from: Running, account: String, model: String, effort: String?, handover: Boolean) {
         val session = from.session
-        if (session == null) client.run(id, "staff_set", buildJsonObject { put("handle", handle); put("model", model); put("account", account); put("effort", effort) })
+        val goesOn = from.goesOn
+        // One that was stopped has nothing to go on with where the server names no session as stopped, or one other than
+        // the one alive. Its saved choice is not what was asked for, and a session not known to be the stopped one is left alone.
+        if (from.stopped && session == null && goesOn == null) throw ServeRefused(UNNAMED_STOP, 409)
+        if (goesOn != null) client.post(id, "session/${escaped(goesOn)}/continue", buildJsonObject { put("model", model); put("account", account); if (effort != null) put("effort", effort) })
+        else if (session == null) client.run(id, "staff_set", buildJsonObject { put("handle", handle); put("model", model); put("account", account); put("effort", effort) })
         else if (account == from.account && model == from.model) client.run(id, "session_effort", buildJsonObject {
             put("session", session); put("effort", effort); putJsonObject("expected") { put("model", from.model); put("account", from.account) }
         })
@@ -660,6 +687,12 @@ class LiveCompany private constructor(
     }
 
     override fun isStopping(turn: Turn): Boolean = turn.stopping || stops[turn.key]?.let { it.isCompleted && !it.isCancelled } == true
+
+    override suspend fun goOn(handle: String): String {
+        // Only the session the server names as the stopped one is asked: any other of the agent's may have nothing to do with it.
+        val session = snapshot.value.person(handle)?.stop?.session ?: throw ServeRefused(UNNAMED_STOP, 409)
+        return ((client.post(id, "session/${escaped(session)}/continue") as? JsonObject)?.get("told") as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+    }
 
     override suspend fun pause(handle: String, paused: Boolean, now: Boolean) {
         client.run(id, "staff_pause", buildJsonObject { put("handle", handle); put("paused", paused); if (now) put("now", true) })
@@ -912,6 +945,7 @@ class LiveCompany private constructor(
     companion object {
         private const val REFRESH_MS = 5_000L
         private val UNDER_WAY = setOf("in progress", "review", "blocked")
+        private const val UNNAMED_STOP = "The server does not say which session was stopped, so nothing was asked of it."
         private const val MESSAGES_MS = 3_000L
 
 private const val STOP_WEEKS = 26

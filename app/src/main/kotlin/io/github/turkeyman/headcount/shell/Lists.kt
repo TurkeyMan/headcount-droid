@@ -109,6 +109,7 @@ private fun KindSquare(kind: AttentionKind) {
         AttentionKind.Help -> Triple("attention", c.waitingSoft, c.waiting)
         AttentionKind.Chat -> Triple("chats", c.accentSoft, c.accent)
         AttentionKind.Failure -> Triple("session", c.failedSoft, c.failed)
+        AttentionKind.Stop -> Triple("shield", c.waitingSoft, c.waiting)
         AttentionKind.Notice -> Triple("tickets", c.line.copy(alpha = 0.5f), c.ink2)
     }
     Box(Modifier.size(30.dp).background(ground, Shape).semantics { contentDescription = kind.words }, contentAlignment = Alignment.Center) { Icon(icon, ink, size = 18.dp) }
@@ -158,9 +159,9 @@ fun AttentionList(now: Snapshot, workspace: Workspace) {
 private class TeamFilter(val id: String, val title: String, val keeps: (Person) -> Boolean)
 private val TEAM_FILTERS = listOf(
     TeamFilter("all", "All") { true },
-    TeamFilter("needs", "Needs you") { it.state == AgentState.NeedsInput || it.state == AgentState.Failed },
+    TeamFilter("needs", "Needs you") { it.state == AgentState.NeedsInput || it.state == AgentState.Flagged || it.state == AgentState.Failed },
     TeamFilter("working", "Working") { it.state == AgentState.Working },
-    TeamFilter("idle", "Idle") { it.kind == PersonKind.Agent && it.state !in setOf(AgentState.NeedsInput, AgentState.Failed, AgentState.Working) },
+    TeamFilter("idle", "Idle") { it.kind == PersonKind.Agent && it.state !in setOf(AgentState.NeedsInput, AgentState.Flagged, AgentState.Failed, AgentState.Working) },
 )
 
 private class TeamRow(val person: Person, val depth: Int, val reports: Int)

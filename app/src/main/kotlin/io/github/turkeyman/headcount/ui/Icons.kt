@@ -49,6 +49,7 @@ private val PATHS = mapOf(
     "file" to "M4.5 2.5h4.5l3 3v8h-7.5ZM9 2.5v3h3",
     "rest" to "M3 4h4.5L3 9.5h4.5M9.5 8h3.5l-3.5 4.5h3.5",
     "handover" to "M2.5 5.5h10l-2.5-2.5M13.5 10.5h-10l2.5 2.5",
+    "shield" to "M8 2 3 4v3.5c0 3.2 2.1 5.4 5 6.5 2.9-1.1 5-3.3 5-6.5V4Z",
     "plus" to "M8 3v10M3 8h10",
     "send" to "M8 13V3M3.5 7.5 8 3l4.5 4.5",
     "views" to "M5 2.5h8.5V11M2.5 5h8.5v8.5H2.5Z",

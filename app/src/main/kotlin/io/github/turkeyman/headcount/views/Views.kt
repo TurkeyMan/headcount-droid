@@ -70,6 +70,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.turkeyman.headcount.core.Company
 import io.github.turkeyman.headcount.core.TurnStop
+import io.github.turkeyman.headcount.core.GoesOn
+import io.github.turkeyman.headcount.core.model.ProviderStop
+import io.github.turkeyman.headcount.core.model.stateWords
 import io.github.turkeyman.headcount.core.handOverForm
 import io.github.turkeyman.headcount.core.handsOver
 import io.github.turkeyman.headcount.core.isFree
@@ -295,7 +298,9 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
             val queued by produceState<String?>(null, person.handle, choosing, asked) {
                 if (!choosing) value = try { company.running(person.handle).queued } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
             }
-            AgentHeader(now, person, open, queued, withdrawing, onWithdraw = {
+            // One its provider stopped is asked to go on from its heading; what came of asking is kept for that stop.
+            val goes = remember(person.handle, person.stop?.at, person.stop?.session) { GoesOn(company, person.handle) }
+            AgentHeader(now, person, open, queued, withdrawing, goes, onGoOn = { scope.launch { goes.go() } }, onWithdraw = {
                 withdrawing = ""
                 scope.launch {
                     withdrawing = try { company.cancelQueued(person.handle); null } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { "Not withdrawn: " + (e.message ?: "no answer") }
@@ -458,12 +463,12 @@ private fun ActivityStrip(source: Flow<List<LogEntry>>, open: (Address) -> Unit)
 }
 
 @Composable
-private fun AgentHeader(now: Snapshot, person: Person, open: (Address) -> Unit, queued: String?, withdrawing: String?, onWithdraw: () -> Unit, onMore: (() -> Unit)?, onRunsOn: () -> Unit) {
+private fun AgentHeader(now: Snapshot, person: Person, open: (Address) -> Unit, queued: String?, withdrawing: String?, goes: GoesOn, onGoOn: () -> Unit, onWithdraw: () -> Unit, onMore: (() -> Unit)?, onRunsOn: () -> Unit) {
     val c = Hc.colors
     val runs = now.runsOn(person)
     Column(Modifier.fillMaxWidth().background(c.panel).padding(horizontal = Dim.pad, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill(person.state.words, person.state.tone)
+            Pill(person.stateWords, person.state.tone)
             // What it runs on is a button: it opens the choice of model, account and effort.
             // A model the provider moved the agent to by itself stands out, and says so under it, until someone chooses again.
             val moved = person.moved
@@ -503,6 +508,7 @@ private fun AgentHeader(now: Snapshot, person: Person, open: (Address) -> Unit, 
         if (hand.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((text, address) in hand) RefChip(text, large = true) { open(address) }
         }
+        person.stop?.takeIf { person.state == AgentState.Flagged }?.let { StopNote(person, it, goes, open, onGoOn, onRunsOn) }
         // What this agent waits on the reader for is answered from here, without a trip to the attention list.
         for (item in now.waitingFrom(person.handle).filter { it.address.handle != person.handle }) {
             Callout(Tone.Waiting, onTap = { open(item.address) }) {
@@ -512,6 +518,42 @@ private fun AgentHeader(now: Snapshot, person: Person, open: (Address) -> Unit, 
         }
     }
     Line()
+}
+
+/**
+ * One its provider stopped says so at the top of its view: who stopped it, what it was doing, what the provider said,
+ * and the ways to let it go on. What the provider said is its own words and is shown as plain text, never read as
+ * markup or for references. Nothing that was said to the agent is changed here: what to do about it is for the person to say.
+ */
+@Composable
+private fun StopNote(person: Person, stop: ProviderStop, goes: GoesOn, open: (Address) -> Unit, onGoOn: () -> Unit, onRunsOn: () -> Unit) {
+    val c = Hc.colors
+    val web = androidx.compose.ui.platform.LocalUriHandler.current
+    val asked by goes.state.collectAsStateWithLifecycle()
+    Callout(Tone.Waiting) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon("shield", c.waiting, size = 16.dp)
+            T(stop.says, Modifier.weight(1f), Hc.type.body.copy(fontWeight = FontWeight.Bold), c.waiting, lines = 2)
+            stop.since?.let { T(it, style = Hc.type.small, color = c.ink2) }
+        }
+        RefText((stop.doing?.let { "${person.name} was working on $it. " } ?: "") + "This may be a false alarm, and nothing is lost: try again, switch to another model, or write to go on.",
+            open, Modifier.padding(top = 4.dp), Hc.type.small)
+        stop.message?.let { said ->
+            Box(Modifier.padding(top = 4.dp).heightIn(max = 96.dp).verticalScroll(rememberScrollState())) {
+                androidx.compose.foundation.text.BasicText((stop.provider?.let { "$it: " } ?: "") + "“" + said + "”", style = Hc.type.small.copy(color = c.ink2))
+            }
+        }
+        stop.link?.let { link ->
+            Box(Modifier.heightIn(min = Dim.touch).tap(label = "Learn more, at $link") { try { web.openUri(link) } catch (_: Exception) {} }, contentAlignment = Alignment.CenterStart) {
+                T("Learn more", style = Hc.type.small.copy(fontWeight = FontWeight.Bold), color = c.accent)
+            }
+        }
+        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(if (asked.busy) "Asking…" else "Try again", primary = true, enabled = asked.may, onTap = onGoOn)
+            Button("Switch model", enabled = !asked.busy, onTap = onRunsOn)
+        }
+        if (asked.says.isNotEmpty()) T(asked.says, Modifier.padding(top = 4.dp), Hc.type.small, c.ink2, lines = 4)
+    }
 }
 
 /**
