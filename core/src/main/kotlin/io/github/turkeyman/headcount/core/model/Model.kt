@@ -121,12 +121,25 @@ data class ModelInfo(val name: String, val key: String, val maker: String, val n
 
 /**
  * One limit of an account: [used] is the percentage used, [elapsed] the percentage of its period gone by.
- * A limit that is an allowance and not a period has no [elapsed], and [resets] may be empty.
+ * A limit that is an allowance and not a period has no [elapsed], and [resets] may be empty. [part] is how much of
+ * it one model used, where that is known.
  */
-data class LimitWindow(val label: String, val short: String, val used: Int, val elapsed: Int?, val resets: String) {
+data class LimitWindow(val label: String, val short: String, val used: Int, val elapsed: Int?, val resets: String, val part: LimitPart? = null) {
     /** Use ahead of the period is a warning; near the end it has failed. Without a period there is nothing to be ahead of. */
     val tone: Tone get() = if (used >= 90) Tone.Failed else if (elapsed != null && used > elapsed) Tone.Waiting else Tone.Working
 }
+
+/**
+ * The part of a limit that the model called [name] used, in points of that limit: [used] as a whole number that is
+ * never more than was used of the limit, and [width] as it was worked out, for drawing.
+ */
+data class LimitPart(val name: String, val used: Int, val width: Double)
+
+/** What is said of the part of a limit one model used. It is worked out and not told, so it is said as about. */
+val LimitWindow.partSays: String? get() = part?.let { "about ${it.used}% by ${it.name}, ${used - it.used}% by other models" }
+
+/** The same as a sentence, for where a limit is written about. */
+val LimitWindow.partTold: String? get() = part?.let { "${it.name} used about ${it.used}% of the limit, other models ${used - it.used}%." }
 
 data class Account(val name: String, val maker: String, val windows: List<LimitWindow>) {
     /** The limit nearest its end, which is the one that will stop work first. */

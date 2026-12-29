@@ -47,6 +47,7 @@ import io.github.turkeyman.headcount.core.model.Bar
 import io.github.turkeyman.headcount.core.model.Cost
 import io.github.turkeyman.headcount.core.model.Fullness
 import io.github.turkeyman.headcount.core.model.limitsShown
+import io.github.turkeyman.headcount.core.model.partTold
 import io.github.turkeyman.headcount.core.model.Snapshot
 import io.github.turkeyman.headcount.core.model.Tone
 import io.github.turkeyman.headcount.theme.Dim
@@ -232,7 +233,9 @@ fun LimitsView(company: Company, now: Snapshot) {
             val used = listOf(Band("used", "Used"))
             for (one in shown.limits) {
                 Title(one.label)
-                T(listOfNotNull(one.now?.let { "$it." }, one.usual ?: "It has not been seen to reset yet.").joinToString(" "), style = Hc.type.small, color = c.ink2, lines = 4)
+                // Where the bar of this limit shows the part one model used, it is said here in words.
+                val part = one.now?.let { now.accounts.firstOrNull { it.name == of }?.windows?.firstOrNull { it.label == one.label }?.partTold }
+                T(listOfNotNull(one.now?.let { "$it." }, part, one.usual ?: "It has not been seen to reset yet.").joinToString(" "), style = Hc.type.small, color = c.ink2, lines = 5)
                 if (one.bars.isNotEmpty()) {
                     Columns(used, one.bars, top = 100.0)
                     Fold("The numbers of ${one.label}") {

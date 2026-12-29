@@ -17,6 +17,7 @@ import io.github.turkeyman.headcount.core.model.Chat
 import io.github.turkeyman.headcount.core.model.Decision
 import io.github.turkeyman.headcount.core.model.ItemKind
 import io.github.turkeyman.headcount.core.model.ItemState
+import io.github.turkeyman.headcount.core.model.LimitPart
 import io.github.turkeyman.headcount.core.model.LimitWindow
 import io.github.turkeyman.headcount.core.model.LogEntry
 import io.github.turkeyman.headcount.core.model.Memory
@@ -150,6 +151,17 @@ class LiveCompany private constructor(
 
     private suspend fun load(): Snapshot {
         val state = client.read(id, "state").obj()
+        // The plan of an account is told with the accounts and not with the state. It is asked for only where a bar could
+        // be divided by it, and seldom. Where it cannot be read the bar is drawn whole: a plan read earlier may not be
+        // the plan now, so it does not stand in for one that could not be read.
+        if (state.list("accounts").any { fablePair(it.list("windows")) != null } && now().toEpochMilli() - (kept.plansAt ?: Long.MIN_VALUE / 2) >= PLANS_MS) {
+            kept.plansAt = now().toEpochMilli()
+            try {
+                val told = client.read(id, "accounts")
+                kept.plans = ((told as? JsonObject)?.list("accounts") ?: (told as? JsonArray).orEmpty().filterIsInstance<JsonObject>())
+                    .associate { it.text("name") to ((it["usage"] as? JsonObject)?.get("plan") as? JsonPrimitive)?.takeIf { plan -> plan.isString }?.content }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { kept.plans = emptyMap() }
+        }
         val accounts = state.list("accounts").map(::account)
         val decisions = state.list("decisions").filter { it.text("status") == "open" }
         kept.cards = decisions.associate { it.text("id") to it.text("card") }
@@ -266,13 +278,37 @@ class LiveCompany private constructor(
         }
     }
 
-    private fun account(a: JsonObject): Account = Account(a.text("name"), MAKERS[a.text("provider")] ?: a.text("provider"), a.list("windows").map { w ->
+    /** The two limits of an account that one bar can show together, where it has both and they reset together: the week's and Fable's. */
+    private fun fablePair(windows: List<JsonObject>): Pair<JsonObject, JsonObject>? {
+        fun told(w: JsonObject) = (w["used_pct"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull() != null
+        val week = windows.firstOrNull { it.text("key") == "claude:seven_day" }?.takeIf(::told) ?: return null
+        val fable = windows.firstOrNull { FABLE_KEY.containsMatchIn(it.text("key")) }?.takeIf(::told) ?: return null
+        val ends = instant(week.text("resets_at")) ?: return null
+        val other = instant(fable.text("resets_at")) ?: return null
+        return (week to fable).takeIf { kotlin.math.abs(Duration.between(ends, other).toMillis()) <= RESET_TOGETHER_MS }
+    }
+
+    /**
+     * How much of the weekly limit Fable used, in points of that limit and never more than was used of it. Null where
+     * that cannot be worked out: where the two limits are not both told and resetting together, or on any plan but the
+     * one Serve tells as "max". A plan told by another name, be it one of Max, is not known to keep the half.
+     */
+    private fun fableOfWeek(windows: List<JsonObject>, plan: String?): Double? {
+        val (week, fable) = (if (plan == "max") fablePair(windows) else null) ?: return null
+        return (fable.double("used_pct") * FABLE_OF_WEEK).coerceAtMost(week.double("used_pct")).coerceAtLeast(0.0)
+    }
+
+    private fun account(a: JsonObject): Account = limitsOf(a, fableOfWeek(a.list("windows"), kept.plans[a.text("name")]))
+
+    private fun limitsOf(a: JsonObject, fable: Double?): Account = Account(a.text("name"), MAKERS[a.text("provider")] ?: a.text("provider"), a.list("windows").map { w ->
         val left = try { Duration.between(now(), OffsetDateTime.parse(w.text("resets_at")).toInstant()) } catch (_: Exception) { null }
         val whole = w.long("duration_ms")
         // Serve gives a length only to a limit that runs with time.
         val elapsed = if (left == null || whole <= 0) null else (100 - left.toMillis() * 100 / whole).toInt().coerceIn(0, 100)
         val label = w.text("label")
-        LimitWindow(label, label.replace("-hour", "h").replace("Weekly", "wk").replace("weekly", "wk"), Math.round(w.double("used_pct")).toInt(), elapsed, left?.let(::words) ?: "")
+        val used = Math.round(w.double("used_pct")).toInt()
+        LimitWindow(label, label.replace("-hour", "h").replace("Weekly", "wk").replace("weekly", "wk"), used, elapsed, left?.let(::words) ?: "",
+            if (fable != null && w.text("key") == "claude:seven_day") LimitPart("Fable", minOf(used, Math.round(fable).toInt()), fable) else null)
     })
 
     /** The sign drawn for a model: its family where the name gives one, otherwise its maker's usual one. */
@@ -832,6 +868,9 @@ class LiveCompany private constructor(
         var cards = emptyMap<String, String>()
         var articles = emptyList<ArticleSummary>()
         var round = 0
+        /** The plan of each account by its name, as last read, and when that was last asked for in the clock's milliseconds. */
+        var plans = emptyMap<String, String?>()
+        var plansAt: Long? = null
         /** Whether the reader administers the server, as Serve last said. */
         var admin = false
         /** How many posts each chat had when it was last being read. */
@@ -894,6 +933,15 @@ private val REASONS = linkedMapOf("waiting" to "Waiting on someone", "blocked" t
             val first = LiveCompany(client, entry?.id, entry?.name ?: "Headcount", blank, Snapshot(), kept, scope, now, zone).load()
             return LiveCompany(client, entry?.id, entry?.name ?: "Headcount", first.person(handle) ?: blank, first, kept, scope, now, zone)
         }
+
+        // Claude tells what Fable used against a limit of Fable's own. On a Max plan that limit is half the weekly one and is
+        // taken from it, so each point of Fable's is half a point of the week. Anthropic does not send this with the figures.
+        private const val FABLE_OF_WEEK = 0.5
+        // The two limits reset at one moment, yet the times told for it have been seen about a second apart. Up to a
+        // minute apart they are taken as one moment; further apart they are two.
+        private const val RESET_TOGETHER_MS = 60_000L
+        private const val PLANS_MS = 600_000L
+        private val FABLE_KEY = Regex("^claude:model:.*fable", RegexOption.IGNORE_CASE)
 
         /** How the company begins its answer where it has no article of the name asked for. */
         private const val NO_ARTICLE = "No such knowledge base article"
