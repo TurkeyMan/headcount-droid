@@ -33,6 +33,7 @@ import io.github.turkeyman.headcount.core.model.Decision
 import io.github.turkeyman.headcount.core.model.Effort
 import io.github.turkeyman.headcount.core.model.ItemKind
 import io.github.turkeyman.headcount.core.model.ItemState
+import io.github.turkeyman.headcount.core.model.LimitPart
 import io.github.turkeyman.headcount.core.model.LimitWindow
 import io.github.turkeyman.headcount.core.model.LogEntry
 import io.github.turkeyman.headcount.core.model.ModelOption
@@ -690,7 +691,7 @@ private val MODELS = listOf(
 )
 
 private val ACCOUNTS = listOf(
-    Account(WORK, "Anthropic", listOf(LimitWindow("5 hours", "5h", 71, 66, "1 h 40 m"), LimitWindow("Week", "wk", 38, 57, "3 d"), LimitWindow("Week, Opus", "wk Opus", 64, 57, "3 d"))),
+    Account(WORK, "Anthropic", listOf(LimitWindow("5 hours", "5h", 71, 66, "1 h 40 m"), LimitWindow("Week", "wk", 38, 57, "3 d", LimitPart("Fable", 16, 16.0)), LimitWindow("Week, Opus", "wk Opus", 64, 57, "3 d"), LimitWindow("Fable", "Fable", 32, null, "3 d"))),
     Account(SPARE, "Anthropic", listOf(LimitWindow("5 hours", "5h", 4, 3, "4 h 50 m"), LimitWindow("Week", "wk", 92, 86, "1 d"))),
     Account(GPT, "OpenAI", listOf(LimitWindow("5 hours", "5h", 12, 20, "4 h"), LimitWindow("Week", "wk", 100, 98, "3 h"))),
     Account(GEMINI, "Google", listOf(LimitWindow("Week", "wk", 51, 29, "5 d"))),

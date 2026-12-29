@@ -27,6 +27,9 @@ import io.github.turkeyman.headcount.core.model.Bar
 import io.github.turkeyman.headcount.core.model.CostRow
 import io.github.turkeyman.headcount.core.model.CostTable
 import io.github.turkeyman.headcount.core.model.limitsShown
+import io.github.turkeyman.headcount.core.model.LimitPart
+import io.github.turkeyman.headcount.core.model.partSays
+import io.github.turkeyman.headcount.core.model.partTold
 import io.github.turkeyman.headcount.core.model.TicketSummary
 import io.github.turkeyman.headcount.core.pauseWays
 import io.github.turkeyman.headcount.core.model.Turn
@@ -101,6 +104,11 @@ class LiveCompanyTest {
     // A chat that is made while the app is in use: it is not there at first.
     @Volatile private var later = ""
     @Volatile private var noWeeks = false
+    // The limits Claude tells of an account, where it tells the week's and Fable's, and the plan told with the accounts; null leaves both as they are.
+    @Volatile private var fable: Pair<String, String?>? = null
+    @Volatile private var plansFail = false
+    private val plansAsked = java.util.concurrent.atomic.AtomicInteger()
+    private val limitsAsked = java.util.concurrent.atomic.AtomicInteger()
     // The article on deploying as the company holds it now: its version, who wrote that, and whether it is archived.
     @Volatile private var deploy = Triple(3, "@morgan", false)
     // What the company answers when asked for that article's versions.
@@ -144,6 +152,9 @@ class LiveCompanyTest {
                 fun ok(body: String) = MockResponse().setBody(body)
                 return when {
                     path == "/api/auth/login" -> ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}""")
+                    path == "/api/company/acme/state" && fable != null -> { limitsAsked.incrementAndGet(); ok(state.replace(Regex("\"windows\":\\[.*?\\]\\}\\]"), "\"windows\":[${fable!!.first}]}]")) }
+                    path == "/api/company/acme/accounts" && fable != null -> { plansAsked.incrementAndGet()
+                        if (plansFail) MockResponse().setResponseCode(403).setBody("""{"error":"Managers only"}""") else ok("""{"accounts":[{"name":"other","usage":{"plan":"max"}},{"name":"main","usage":{"plan":PLAN}}]}""".replace("PLAN", fable!!.second?.let { "\"$it\"" } ?: "null")) }
                     path == "/api/auth/me" -> ok("""{"id":7}""")
                     path == "/api/company/acme/conversation-page?mode=discover&query=the%20walrus&limit=40" -> { posted += "discover" to path; ok("""{"rows":[{"id":"C-7","title":"Between the two of them","summary":"Is the walrus still in the footer?"}],"hasMore":false}""") }
                     path == "/api/company/acme/state" -> ok(state.replace("{\"me\":", "{\"places\":{\"taken\":${if (crowded) 3 else 1},\"of\":3},\"me\":").let { if (crowded) it.replace("\"state\":\"sleeping\"", "\"state\":\"queued\"") else it }
@@ -306,10 +317,10 @@ class LiveCompanyTest {
         assertEquals(listOf("Knowledge", "Chats"), odd.groups.map { it.title })
     }
 
-    private fun open(notes: Notebook? = null): LiveCompany = runBlocking {
+    private fun open(notes: Notebook? = null, clock: () -> Instant = { Instant.parse("2026-01-01T12:00:00Z") }): LiveCompany = runBlocking {
         val session = ServeSession(server.url("/").toString().trimEnd('/'), OkHttpClient(), MemoryCredentialStore(), { 0 }) {}
         session.signIn("manu", "secret", remember = false)
-        LiveCompany.open(ServeClient(session), CompanyEntry("acme", "Acme"), scope, { Instant.parse("2026-01-01T12:00:00Z") }, ZoneOffset.UTC, notes)
+        LiveCompany.open(ServeClient(session), CompanyEntry("acme", "Acme"), scope, clock, ZoneOffset.UTC, notes)
     }
 
     @Test fun `what was read is kept between runs, and a chat read since its notice no longer waits`() = runBlocking {
@@ -361,6 +372,66 @@ class LiveCompanyTest {
         assertEquals(80, window.elapsed)
         assertEquals("1 h", window.resets)
         assertEquals("Anthropic", open().snapshot.value.accounts.single().maker)
+    }
+
+    @Test fun `Fable's part of the week stands in the weekly limit only on a plan told as max, where both limits are told and reset together`() {
+        fun limits(fableUsed: String = "30", fableEnds: String = "2026-01-03T12:00:01Z", weekUsed: String = "40.4", fableKey: String = "claude:model:claude-fable-5") =
+            """{"key":"claude:seven_day","duration_ms":604800000,"label":"Weekly","used_pct":$weekUsed,"resets_at":"2026-01-03T12:00:00Z"},{"key":"$fableKey","label":"Fable","used_pct":$fableUsed,"resets_at":"$fableEnds"}"""
+        fun week(told: String, plan: String? = "max") = run { fable = told to plan; open().snapshot.value.accounts.single().windows.first { it.label == "Weekly" } }
+        // Half of Fable's figure is its part of the week, said as about; the limit of Fable's own stands beside it as before.
+        val shown = week(limits())
+        assertEquals(LimitPart("Fable", 15, 15.0), shown.part)
+        assertEquals(listOf(40, "about 15% by Fable, 25% by other models", "Fable used about 15% of the limit, other models 25%."), listOf(shown.used, shown.partSays, shown.partTold))
+        assertEquals(listOf(null, 30), open().snapshot.value.accounts.single().windows.first { it.label == "Fable" }.let { listOf(it.part, it.used) })
+        // It is never more than was used of the week, and its whole number never more than the week's.
+        assertEquals(LimitPart("Fable", 40, 40.4), week(limits(fableUsed = "95")).part)
+        assertEquals(LimitPart("Fable", 0, 0.0), week(limits(fableUsed = "-3")).part)
+        // A plan told by another name, or not told, is not known to keep the half.
+        for (plan in listOf("max_20x", "pro", "MAX", null)) assertNull(plan, week(limits(), plan).part)
+        // Up to a minute apart the two reset together; further apart they are two limits, and so are ones whose time is not told.
+        assertEquals(15, week(limits(fableEnds = "2026-01-03T12:01:00Z")).part?.used)
+        assertEquals(15, week(limits(fableEnds = "2026-01-03T11:59:00Z")).part?.used)
+        for (ends in listOf("2026-01-03T12:01:01Z", "2026-01-04T12:00:00Z", "soon")) assertNull(ends, week(limits(fableEnds = ends)).part)
+        // A figure that is not told, or not as a number, and a limit that is not Fable's give no part.
+        for (odd in listOf(limits(fableUsed = "null"), limits(fableUsed = "\"30\""), limits(weekUsed = "null"), limits(fableKey = "claude:model:claude-opus-5"), limits(fableKey = "codex:model:fable")))
+            assertNull(odd, week(odd).part)
+        assertEquals(15, week(limits(fableKey = "claude:model:Claude-FABLE-5-2")).part?.used)
+    }
+
+    @Test fun `the plan of an account is asked for only where a bar could be divided, seldom, and the bar is whole where it cannot be read`() {
+        // No account tells both limits: the plan is not asked for, and no bar is divided.
+        fable = """{"key":"claude:seven_day","label":"Weekly","used_pct":40,"resets_at":"2026-01-03T12:00:00Z"}""" to "max"
+        assertNull(open().snapshot.value.accounts.single().windows.single().part)
+        assertEquals(0, plansAsked.get())
+        // Where it cannot be read the bar is drawn whole.
+        fable = """{"key":"claude:seven_day","label":"Weekly","used_pct":40,"resets_at":"2026-01-03T12:00:00Z"},{"key":"claude:model:fable","label":"Fable","used_pct":30,"resets_at":"2026-01-03T12:00:00Z"}""" to "max"
+        plansFail = true
+        assertNull(open().snapshot.value.accounts.single().windows.first().part)
+        assertEquals(1, plansAsked.get())
+        plansFail = false
+        assertEquals(15, open().snapshot.value.accounts.single().windows.first().part?.used)
+    }
+
+    @Test fun `a plan is read again only after a while, and one that cannot be read again no longer divides the bar`() = runBlocking {
+        fable = """{"key":"claude:seven_day","label":"Weekly","used_pct":40,"resets_at":"2026-01-03T12:00:00Z"},{"key":"claude:model:fable","label":"Fable","used_pct":30,"resets_at":"2026-01-03T12:00:00Z"}""" to "max"
+        val at = java.util.concurrent.atomic.AtomicReference(Instant.parse("2026-01-01T12:00:00Z"))
+        val company = open(clock = { at.get() })
+        fun part() = company.snapshot.value.accounts.single().windows.first().part
+        assertEquals(listOf(15, 1), listOf(part()?.used, plansAsked.get()))
+        // The company is read again by itself while someone looks at it.
+        val looking = scope.launch { company.snapshot.collect {} }
+        suspend fun round() { val before = limitsAsked.get(); kotlinx.coroutines.withTimeout(20_000) { while (limitsAsked.get() == before) kotlinx.coroutines.delay(20) }; kotlinx.coroutines.delay(500) }
+        try {
+            // Soon after, the plan is not asked for again, though it could not be read: what was read stands.
+            plansFail = true
+            at.set(Instant.parse("2026-01-01T12:09:00Z"))
+            round()
+            assertEquals(listOf(15, 1), listOf(part()?.used, plansAsked.get()))
+            // After a while it is asked for again. It cannot be read, so the plan read before no longer stands and the bar is whole.
+            at.set(Instant.parse("2026-01-01T12:11:00Z"))
+            kotlinx.coroutines.withTimeout(20_000) { while (part() != null) kotlinx.coroutines.delay(20) }
+            assertEquals(2, plansAsked.get())
+        } finally { looking.cancel() }
     }
 
     @Test fun `decisions come first, then one row for each thing unread notices are about`() {

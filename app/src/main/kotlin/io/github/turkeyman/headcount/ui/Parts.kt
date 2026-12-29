@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.LimitWindow
+import io.github.turkeyman.headcount.core.model.partSays
 import io.github.turkeyman.headcount.core.model.Person
 import io.github.turkeyman.headcount.core.model.RunsOn
 import io.github.turkeyman.headcount.core.model.Tone
@@ -174,18 +175,27 @@ fun ModelBadge(runs: RunsOn, working: Boolean = false, size: Dp = 22.dp, ring: B
 /**
  * One limit as a bar: how much is used, and a marker for how far through its period it is. Use ahead of the marker
  * is burning faster than the period allows and is coloured as a warning; near the end it is coloured as failed.
+ * Where it is known how much of it one model used, that part stands first in the bar, in a second tone of its colour.
  */
 @Composable
 fun Meter(window: LimitWindow, modifier: Modifier = Modifier, label: String? = window.short, labelWidth: Dp = 56.dp) {
     val c = Hc.colors
     val tone = c.tone(window.tone)
     Row(modifier.semantics(mergeDescendants = true) { contentDescription = "${window.label}: ${window.used}% used" +
-        (window.elapsed?.let { ", $it% of the period gone" } ?: "") + (if (window.resets.isEmpty()) "" else ", resets in ${window.resets}") },
+        (window.elapsed?.let { ", $it% of the period gone" } ?: "") + (if (window.resets.isEmpty()) "" else ", resets in ${window.resets}") + (window.partSays?.let { ", $it" } ?: "") },
         verticalAlignment = Alignment.CenterVertically) {
         if (label != null) T(label, Modifier.width(labelWidth), Hc.type.tiny, c.ink2)
         Box(Modifier.weight(1f).height(12.dp), contentAlignment = Alignment.CenterStart) {
             Box(Modifier.fillMaxWidth().height(6.dp).background(c.line))
             Box(Modifier.fillMaxWidth(window.used.coerceIn(0, 100) / 100f).height(6.dp).background(tone))
+            // The part one model used: the bar's own colour drawn towards the ink, with a line of the ground between the two.
+            window.part?.let { part ->
+                val width = minOf(100.0, window.used.toDouble(), part.width).coerceAtLeast(0.0).toFloat() / 100f
+                if (width > 0f) Row(Modifier.fillMaxWidth(width).height(6.dp)) {
+                    Box(Modifier.weight(1f).fillMaxHeight().background(androidx.compose.ui.graphics.lerp(c.ink, tone, 0.58f)))
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(c.surface))
+                }
+            }
             // The mark is where the period has got to, so a limit without a period has none.
             window.elapsed?.let { elapsed ->
                 Row(Modifier.fillMaxSize()) {
