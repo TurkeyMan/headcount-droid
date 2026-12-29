@@ -15,6 +15,8 @@ import io.github.turkeyman.headcount.core.Unsent
 import io.github.turkeyman.headcount.core.model.TicketLink
 import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.core.model.Talk
+import io.github.turkeyman.headcount.core.model.deliverySays
+import io.github.turkeyman.headcount.core.model.shut
 import io.github.turkeyman.headcount.core.model.Message
 import io.github.turkeyman.headcount.core.model.AgentState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -377,10 +379,11 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
                         }
                     }
                     // What was last sent to another company is said to be on its way, or not to have arrived, until it has.
-                    if (talk.delivery == "queued" || talk.delivery == "failed") item(key = "delivery") {
-                        T(if (talk.delivery == "queued") "Your last message is on its way to their company." else "Your last message has not reached their company yet. Serve keeps trying; there is no need to send it again.",
-                            Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, if (talk.delivery == "failed") c.failed else c.ink3, lines = 3)
-                    }
+                    // It is held while the two companies are not paired, and refused for good where theirs would not take it.
+                    talk.deliverySays?.let { says -> item(key = "delivery") {
+                        T(says, Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small,
+                            when (talk.delivery) { "failed", "refused" -> c.failed; "held" -> c.waiting; else -> c.ink3 }, lines = 6)
+                    } }
                     missing?.let { why -> item(key = "missing") { T(why, Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, c.ink3, lines = 3) } }
                 }
                 refusedPost?.let { Box(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) { Callout(Tone.Failed) { T(it, lines = 4) } } }
@@ -389,7 +392,7 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
                 PictureTray(pictures) { pictures = pictures - it }
                 stopNote?.let { T(it, Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, c.ink2, lines = 3) }
                 workspace.doubts[address.key]?.let { Box(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) { Callout(Tone.Waiting) { T(it, lines = 4) } } }
-                Composer(off = retiredNote, draft = workspace.drafts[address.key].orEmpty(), onDraft = { workspace.typed(address.key, it) }, hint = "Message " + (person?.name ?: if (talk.peer) "their company" else "the group"),
+                Composer(off = retiredNote ?: talk.shut, draft = workspace.drafts[address.key].orEmpty(), onDraft = { workspace.typed(address.key, it) }, hint = "Message " + (person?.name ?: if (talk.peer) "their company" else "the group"),
                     onAttach = pick.takeIf { !talk.peer && pictures.size < Picture.MOST }, withPictures = pictures.isNotEmpty(), onStop = onStop, stopping = stopping) { text ->
                     // The message stands in the chat at once and the field clears. If the company refuses it, it is taken
                     // out and the words and pictures go back to be sent again.
@@ -570,8 +573,14 @@ private fun StopNote(person: Person, stop: ProviderStop, goes: GoesOn, open: (Ad
 private fun Composer(draft: String, onDraft: (String) -> Unit, hint: String, onAttach: (() -> Unit)? = null, withPictures: Boolean = false, off: String? = null, onStop: (() -> Unit)? = null, stopping: Boolean = false, onSend: (String) -> Unit) {
     val c = Hc.colors
     Line(strong = true)
-    // Where nothing can be sent, the field gives way to the reason.
-    if (off != null) { T(off, Modifier.fillMaxWidth().background(c.panel).padding(Dim.pad), Hc.type.small, c.ink3, lines = 3); return }
+    // Where nothing can be sent, the field gives way to the reason. What was typed stays, and stands above it to be read.
+    if (off != null) {
+        Column(Modifier.fillMaxWidth().background(c.panel).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (draft.isNotBlank()) T(draft, style = Hc.type.small, color = c.ink2, lines = 4)
+            T(off, style = Hc.type.small, color = c.ink3, lines = 4)
+        }
+        return
+    }
     Row(Modifier.fillMaxWidth().background(c.panel).padding(8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (onAttach != null) IconButton("plus", "Add pictures", onTap = onAttach)
         BasicTextField(draft, onDraft, Modifier.weight(1f).semantics { contentDescription = hint }, textStyle = Hc.type.body.copy(color = c.ink), maxLines = 6, cursorBrush = SolidColor(c.accent),

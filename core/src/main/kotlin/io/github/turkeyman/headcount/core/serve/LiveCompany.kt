@@ -414,8 +414,14 @@ class LiveCompany private constructor(
                 val members = read.strings("members").map { it.removePrefix("@") }
                 // A chat that is not among the open ones the reader is in is known by its name once it has been read.
                 kept.met[chat] = Chat(chat, read.text("title"), members, "", peer = read.flag("cross_company"))
+                // Each thing said of sending to another company is taken only in the shape it is sent in; anything else is as if unsaid.
+                val said = { key: String -> (read[key] as? JsonPrimitive)?.takeIf { it !is JsonNull } }
                 Talk(posts(read), read.flag("cross_company"), read.textOrNull("delivery"),
-                    ChatAbout(read.text("title"), read.text("agenda"), read.strings("tags"), members, read.text("status") == "concluded", read.text("summary")))
+                    ChatAbout(read.text("title"), read.text("agenda"), read.strings("tags"), members, read.text("status") == "concluded", read.text("summary")),
+                    sending = said("sending")?.takeIf { it.isString }?.content?.takeIf { it in SENDING },
+                    refused = said("refused")?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() },
+                    waiting = said("waiting")?.takeIf { !it.isString }?.content?.toIntOrNull()?.takeIf { it >= 0 },
+                    certain = said("certain")?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull())
             })
         } finally { reading?.let { kept.reading -= it } }
     }
@@ -975,6 +981,7 @@ class LiveCompany private constructor(
         private const val REFRESH_MS = 5_000L
         private val UNDER_WAY = setOf("in progress", "review", "blocked")
         private const val UNNAMED_STOP = "The server does not say which session was stopped, so nothing was asked of it."
+        private val SENDING = setOf("open", "apart", "closed")
         private const val MESSAGES_MS = 3_000L
 
 private const val STOP_WEEKS = 26

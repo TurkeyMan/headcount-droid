@@ -6,6 +6,9 @@ import io.github.turkeyman.headcount.core.model.AttentionKind
 import io.github.turkeyman.headcount.core.model.Change
 import io.github.turkeyman.headcount.core.model.ModelOption
 import io.github.turkeyman.headcount.core.model.Running
+import io.github.turkeyman.headcount.core.model.Talk
+import io.github.turkeyman.headcount.core.model.deliverySays
+import io.github.turkeyman.headcount.core.model.shut
 import io.github.turkeyman.headcount.core.model.TextPart
 import io.github.turkeyman.headcount.core.model.Warmth
 import io.github.turkeyman.headcount.core.model.effortNote
@@ -126,5 +129,24 @@ class ModelTest {
         assertEquals("1 below the default for Opus (medium)", effortNote(opus, "low"))
         assertEquals("Left to Opus, whose default is not known here", effortNote(opus.copy(usual = null), null))
         assertEquals(listOf("claude-fable-5", "claude-opus-5", "gpt-5", "claude-haiku-5"), listOf("claude-haiku-5", "gpt-5", "claude-fable-5", "claude-opus-5").sortedByDescending(::modelStrength))
+    }
+
+    @Test fun `a chat with another company says what waits and why nothing more is taken, the reason once`() {
+        // An own chat, or one the server says nothing of, says nothing and stays open.
+        assertEquals(listOf<String?>(null, null), Talk().let { listOf(it.deliverySays, it.shut) })
+        // One message waits while the companies are apart. A count that is missing or nought is still the one last sent.
+        val one = "Your last message waits here: the two companies are not paired at present. It is sent by itself once a manager of each has agreed."
+        assertEquals(listOf(one, one, one), listOf(1, 0, null).map { Talk(delivery = "held", sending = "apart", waiting = it).deliverySays })
+        // Apart with nothing waiting shuts the field all the same, and open again takes more.
+        assertEquals("Nothing more can be sent until a manager of each company has agreed to pair them.", Talk(sending = "apart").shut)
+        assertNull(Talk(sending = "open", delivery = "queued").shut)
+        // Refused without a reason, and with one that is said beside the field where nothing stands under the messages.
+        assertEquals("Not delivered. Their company did not accept this chat.", Talk(delivery = "refused", sending = "closed").deliverySays)
+        assertEquals("This chat takes no more messages. They ended the pairing.", Talk(sending = "closed", refused = "They ended the pairing.").shut)
+        assertEquals("This chat takes no more messages.", Talk(sending = "closed").shut)
+        // A chat whose company cannot be told is over unless the server opened it, and what waits in a closed one is not promised.
+        assertEquals("This chat takes no more messages. It can no longer be told for certain which company this chat was with.", Talk(certain = false).shut)
+        assertNull(Talk(certain = false, sending = "open").shut)
+        assertEquals("Your last 3 messages wait here, and pairing the companies will not send them. Gone.", Talk(delivery = "held", sending = "closed", refused = "Gone.", waiting = 3).deliverySays)
     }
 }
