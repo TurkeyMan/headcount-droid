@@ -35,6 +35,28 @@ private val STATUS = listOf("active" to "Active", "paused" to "Paused", "complet
 private fun fullest(account: JsonObject): String? =
     account.child("usage").list("windows").mapNotNull { it.text("used_pct").toDoubleOrNull() }.maxOrNull()?.let { "fullest limit ${it.roundToInt()}% used" }
 
+private fun moment(text: String): java.time.Instant? = try { java.time.OffsetDateTime.parse(text).toInstant() } catch (_: Exception) { null }
+
+/**
+ * A check of an account's limits that failed after one that succeeded leaves the figures as they were: the failure, as
+ * the server kept it within the reading or on the account, or null. One from before the figures is not told.
+ */
+internal fun failedSince(account: JsonObject?): JsonObject? {
+    val usage = account?.child("usage")?.takeIf { (it["ok"] as? JsonPrimitive)?.let { ok -> !ok.isString && ok.content == "true" } == true } ?: return null
+    val failed = (usage.child("failed_probe") ?: account?.child("failed_probe"))?.takeIf { (it["error"] as? JsonPrimitive)?.takeIf { said -> said.isString }?.content.orEmpty().isNotBlank() } ?: return null
+    val at = moment(failed.text("at")); val read = moment(usage.text("checked_at"))
+    return failed.takeUnless { at != null && read != null && at < read }
+}
+
+/** When an account was last asked for its limits, whatever came of it. Null where it never was, or the server does not say. */
+internal fun lastAsked(account: JsonObject?): java.time.Instant? =
+    listOfNotNull(account?.child("usage")?.text("checked_at")?.let(::moment), failedSince(account)?.text("at")?.let(::moment)).maxOrNull()
+
+private val MOMENT = Regex("""\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z""")
+private val LOCAL = java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy HH:mm")
+/** The moments a server names in its own words, as the clock of [zone] has them. */
+internal fun inLocalTime(text: String, zone: java.time.ZoneId): String = MOMENT.replace(text) { moment(it.value)?.atZone(zone)?.format(LOCAL) ?: it.value }
+
 private fun forgeName(one: JsonObject): String = when {
     one.text("provider") == "github_pat" -> one.text("label").let { if (it.isEmpty()) "@" + one.text("github_login") else it + " · @" + one.text("github_login") }
     one.has("installation_id") -> "GitHub App installation " + one.text("installation_id")
@@ -116,19 +138,40 @@ internal fun companyPages(client: ServeClient, company: String?, companyName: St
         }
     }
 
-    fun accountPage(name: String): SettingsPage = SettingsPage("account:$name", "Company", name, "One of the sign-ins agents run on.") {
+    /**
+     * [confirmed] holds the account as it was read after a refused check, where that reading told how the check went.
+     * The page shows that very reading next: another may fail, and the refusal is no longer there to show.
+     */
+    fun accountShown(name: String, confirmed: java.util.concurrent.atomic.AtomicReference<JsonObject?>): SettingsPage = SettingsPage("account:$name", "Company", name, "One of the sign-ins agents run on.") {
         // Only a list that can be made out, and that leaves the account out, says that it is gone: an answer of another
         // shape, or with an entry whose name is not text or is blank, says nothing of it.
         val unread = ServeUnavailable("The list of accounts could not be read.")
-        val listed = ((client.read(company, "accounts") as? JsonObject)?.get("accounts") as? JsonArray ?: throw unread).map { (it as? JsonObject)?.takeIf { one -> (one["name"] as? JsonPrimitive)?.takeIf { name -> name.isString }?.content.orEmpty().isNotBlank() } ?: throw unread }
+        val held = confirmed.getAndSet(null)
+        val listed = if (held != null) listOf(held) else ((client.read(company, "accounts") as? JsonObject)?.get("accounts") as? JsonArray ?: throw unread).map { (it as? JsonObject)?.takeIf { one -> (one["name"] as? JsonPrimitive)?.takeIf { name -> name.isString }?.content.orEmpty().isNotBlank() } ?: throw unread }
         val account = listed.firstOrNull { it.text("name") == name } ?: throw ServeRefused("That account is no longer listed.", 404)
         val usage = account.child("usage")
+        // The figures stand under the time they were read. A later check that failed is told in a row of its own, with its own time.
+        val read = usage?.text("checked_at")?.ifEmpty { null } ?: account.text("checked_at")
+        val failed = failedSince(account)
         listOf(
-            Section(fields = listOf(
+            Section(fields = listOfNotNull(
                 Field.Info("Maker", account.text("provider")),
                 Field.Info("Signs in with", SIGN_IN[account.text("kind")] ?: account.text("kind"), account.text("value")),
-                Field.Info("Limits", usage?.text("error")?.ifEmpty { null } ?: fullest(account) ?: "Not known", account.text("checked_at").let { if (it.isEmpty()) "Never checked" else "Checked ${ago(it)}" }),
-                Field.Action("Check now", "Asks the maker again for this account's limits and models.") { client.post(company, "accounts/refresh", buildJsonObject { put("name", name) }) },
+                Field.Info("Limits", usage?.text("error")?.ifEmpty { null } ?: fullest(account) ?: "Not known", if (read.isEmpty()) "Never checked" else "Checked ${ago(read)}"),
+                failed?.let { Field.Info("Last check failed", it.text("error"), "Tried ${ago(it.text("at"))}. The limits above are older.") },
+                Field.Action("Check now", "Asks the maker again for this account's limits and models.") {
+                    val before = lastAsked(account)
+                    try { client.post(company, "accounts/refresh", buildJsonObject { put("name", name) }) } catch (refusal: ServeRefused) {
+                        // A check that failed is told above with its time, once the server has kept it: the page shows what was
+                        // read here and nothing stays beside the button. Where it keeps none, or cannot be asked, its refusal is all there is to show.
+                        val kept = try { client.read(company, "accounts").list("accounts").firstOrNull { it.text("name") == name } }
+                            catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+                        val asked = lastAsked(kept)
+                        val told = asked != null && (before == null || asked > before) && (kept?.child("usage")?.flag("ok") != true || failedSince(kept) != null)
+                        if (!told) throw ServeRefused(inLocalTime(refusal.message.orEmpty(), zone), refusal.status, refusal.code)
+                        confirmed.set(kept)
+                    }
+                },
                 Field.Form("How it is used", listOf(
                     Input.Choice("default_model", "Usual model", listOf("" to "Left to the maker") + usage.list("models").filter { !it.has("alias_of") }.map { it.text("id") to it.text("name").ifEmpty { it.text("id") } },
                         account.text("default_model"), "Used when neither the person nor the role names one."),
@@ -144,6 +187,7 @@ internal fun companyPages(client: ServeClient, company: String?, companyName: St
                     client.run(company, "account_delete", buildJsonObject { put("name", name) })
                 })))
     }
+    fun accountPage(name: String): SettingsPage = accountShown(name, java.util.concurrent.atomic.AtomicReference<JsonObject?>(null))
 
     val ofCompany = listOf(
         SettingsPage("general", "Company", "General", "The company as a whole.") {
@@ -161,7 +205,7 @@ internal fun companyPages(client: ServeClient, company: String?, companyName: St
             listOf(Section(fields = listOf(Field.Table("Accounts",
                 client.read(company, "accounts").list("accounts").map { account ->
                     Row(account.text("name"), account.text("name"), listOfNotNull(account.text("provider"), "Not in use".takeIf { account.flag("disabled") },
-                        account.child("usage")?.text("error")?.ifEmpty { null } ?: fullest(account)))
+                        account.child("usage")?.text("error")?.ifEmpty { null } ?: fullest(account), "last check failed".takeIf { failedSince(account) != null }))
                 },
                 add = Field.Form("Add an account", listOf(
                     Input.Text("name", "Name"),
