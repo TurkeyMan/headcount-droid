@@ -73,6 +73,15 @@ data class Person(
     val stop: ProviderStop? = null,
     /** The pool of workers they are one of, by its id; null for one who holds a standing role. */
     val pool: String? = null,
+    /**
+     * A change of model that waits for an agent's next turn. One not in a turn is shown as it will wake: [model] and
+     * [account] are what comes, and [until] holds what it has until then. One in a turn is shown with what it runs
+     * on, and [changing] is what it changes to.
+     */
+    val until: Until? = null,
+    val changing: Changing? = null,
+    /** What one shown as it will wake goes to, as its badge draws it. It is this agent's own: two may wake on a model of one name by different makers. */
+    val wakes: ModelInfo? = null,
     /** Whether they have a session that is live now. */
     val live: Boolean = false,
     /** Set while the provider has moved them to another model than was chosen, which lasts until someone chooses again. */
@@ -216,8 +225,11 @@ fun modelStrength(id: String): Double {
 }
 private val STRENGTH = listOf(Regex("mythos|fable"), Regex("opus|ultra|\\bpro\\b|-pro"), Regex("sonnet|codex|gpt-[\\d.]+$|gemini-[\\d.]+$"), Regex("haiku|flash|mini"), Regex("lite|nano"))
 
-/** What a person runs on, gathered for a badge. [effort] is 1 to 4, or 0 when none is set. */
-data class RunsOn(val name: String, val key: String, val maker: String, val old: Boolean, val effort: Int, val effortName: String?, val account: String, val used: Int, val moved: Moved? = null)
+/**
+ * What a person runs on, gathered for a badge. [effort] is 1 to 4, or 0 when none is set. [account] is null where it is
+ * left to a default, and [used] is 0 for an account whose limits are not among those known.
+ */
+data class RunsOn(val name: String, val key: String, val maker: String, val old: Boolean, val effort: Int, val effortName: String?, val account: String?, val used: Int, val moved: Moved? = null)
 
 enum class AttentionKind(val words: String) { Decision("Decision"), Help("Help"), Chat("Chat"), Failure("Failure"), Stop("Stopped"), Notice("Notice") }
 

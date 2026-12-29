@@ -497,12 +497,15 @@ private fun AgentHeader(now: Snapshot, person: Person, open: (Address) -> Unit, 
         }
         // [withdrawing] is "" while the withdrawal is on its way, and the reason when it was refused.
         if (queued != null) Row(Modifier.fillMaxWidth().background(c.waitingSoft, Shape).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            T(queued, Modifier.weight(1f).padding(vertical = 8.dp), Hc.type.small, lines = 4)
+            // Serve tells the change with the agent as what it will really run on, which says more than the ask that waits on its session.
+            T(person.until?.says ?: person.changing?.says ?: queued, Modifier.weight(1f).padding(vertical = 8.dp), Hc.type.small, lines = 4)
             Box(Modifier.heightIn(min = Dim.touch).tap(label = "Withdraw the change", enabled = withdrawing != "", onTap = onWithdraw).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
                 T(if (withdrawing == "") "Withdrawing…" else "Withdraw", style = Hc.type.small.copy(fontWeight = FontWeight.Bold), color = if (withdrawing == "") c.ink3 else c.accent)
             }
         }
         if (!withdrawing.isNullOrEmpty()) T(withdrawing, style = Hc.type.small, color = c.failed, lines = 3)
+        // One not in a turn is shown with the model it will wake on, and says what it has until then; one in a turn says what it changes to.
+        if (queued == null) (person.until?.says ?: person.changing?.says)?.let { T(it, style = Hc.type.small, color = c.ink2, lines = 3) }
         person.doing?.let { T(it, style = Hc.type.body, color = if (person.state.tone == Tone.None) c.ink else c.tone(person.state.tone), lines = 2) }
         val hand = person.tickets.map { it to Address.ticket(it) } + person.prs.map { "#$it" to Address.pull(it) }
         if (hand.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

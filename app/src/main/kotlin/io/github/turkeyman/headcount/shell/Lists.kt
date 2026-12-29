@@ -56,6 +56,7 @@ import io.github.turkeyman.headcount.ui.Count
 import io.github.turkeyman.headcount.ui.Icon
 import io.github.turkeyman.headcount.ui.Line
 import io.github.turkeyman.headcount.ui.ModelBadge
+import io.github.turkeyman.headcount.ui.Waking
 import io.github.turkeyman.headcount.ui.Pill
 import io.github.turkeyman.headcount.ui.RefChip
 import io.github.turkeyman.headcount.ui.SectionTitle
@@ -228,7 +229,10 @@ private fun PersonRow(now: Snapshot, row: TeamRow, workspace: Workspace, isFolde
         startPad = Dim.pad + INDENT * minOf(row.depth, MAX_DEPTH),
         lead = { Avatar(p, now.warmthOf(p)) },
         titleExtra = {
-            now.runsOn(p)?.let { ModelBadge(it, working = p.state == AgentState.Working, size = 20.dp) }
+            now.runsOn(p)?.let { runs ->
+                p.until?.let { Waking(it) }
+                ModelBadge(runs, working = p.state == AgentState.Working, size = 20.dp)
+            }
             for ((text, address) in hand.take(SHOWN_IN_HAND)) RefChip(text) { workspace.show(address) }
             if (hand.size > SHOWN_IN_HAND) T("+${hand.size - SHOWN_IN_HAND}", style = Hc.type.tiny, color = c.ink3)
         },

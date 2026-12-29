@@ -28,6 +28,11 @@ import io.github.turkeyman.headcount.core.model.ReasonCount
 import io.github.turkeyman.headcount.core.model.SilentAgent
 import io.github.turkeyman.headcount.core.model.StopWeek
 import io.github.turkeyman.headcount.core.model.Band
+import io.github.turkeyman.headcount.core.model.Changing
+import io.github.turkeyman.headcount.core.model.Until
+import io.github.turkeyman.headcount.core.model.RunsOn
+import io.github.turkeyman.headcount.core.model.WakesOn
+import io.github.turkeyman.headcount.core.model.wakesOn
 import io.github.turkeyman.headcount.core.model.Bar
 import io.github.turkeyman.headcount.core.model.CostRow
 import io.github.turkeyman.headcount.core.model.CostTable
@@ -126,6 +131,14 @@ class LiveCompanyTest {
     @Volatile private var markLost = false
     @Volatile private var inboxFails = false
     @Volatile private var inboxOdd = false
+    // A change of model that waits, told with Morgan's model and Ada's; the state Morgan is in while it waits. Null tells none.
+    @Volatile private var pendingIn: String? = null
+    // The change that waits for Morgan, and whether the server names a second account of the same maker as the one Morgan is on.
+    @Volatile private var pendingAs = """{"name":"gpt-sol","runtime":"codex","account":"other","effort":"high"}"""
+    @Volatile private var onSecondAccount = false
+    // The change that waits for Ada, and whether Ada is between turns in place of working.
+    @Volatile private var pendingAda = """{"name":null,"runtime":7,"account":" main ","effort":""}"""
+    @Volatile private var adaBetweenTurns = false
     @Volatile private var searchOdd = false
     @Volatile private var held: Pair<java.util.concurrent.CountDownLatch, Boolean>? = null
     // A chat that was concluded while the app is in use: it is not among them at first.
@@ -187,6 +200,12 @@ class LiveCompanyTest {
                     path == "/api/company/acme/accounts" && fable != null -> { plansAsked.incrementAndGet()
                         if (plansFail) MockResponse().setResponseCode(403).setBody("""{"error":"Managers only"}""") else ok("""{"accounts":[{"name":"other","usage":{"plan":"max"}},{"name":"main","usage":{"plan":PLAN}}]}""".replace("PLAN", fable!!.second?.let { "\"$it\"" } ?: "null")) }
                     path == "/api/auth/me" -> ok("""{"id":7}""")
+                    path == "/api/company/acme/state" && pendingIn != null -> ok(state.replace("\"state\":\"sleeping\"", "\"state\":\"${pendingIn}\",\"effort\":\"low\"" + if (onSecondAccount) ",\"account\":\"spare\"" else "")
+                        .let { if (onSecondAccount) it.replace("\"resets_at\":null}]}],", "\"resets_at\":null}]},{\"name\":\"spare\",\"provider\":\"claude\",\"windows\":[]}],") else it }
+                        .replace("""{"name":"claude-opus-5","runtime":"claude"}""", """{"name":"claude-opus-5","runtime":"claude","pending":$pendingAs}""")
+                        .replace("""{"name":"gpt-sol","runtime":"codex"}""", """{"name":"gpt-sol","runtime":"codex","pending":$pendingAda}""")
+                        .let { if (adaBetweenTurns) it.replace("\"state\":\"working\"", "\"state\":\"needs_input\"") else it }
+                        .replace(""""state":"human","model":null""", """"state":"human","model":{"name":"x","pending":{"name":"gpt-sol"}}"""))
                     path == "/api/company/acme/conversation-page?mode=discover&query=the%20walrus&limit=40" -> { posted += "discover" to path; ok("""{"rows":[{"id":"C-7","title":"Between the two of them","summary":"Is the walrus still in the footer?"}],"hasMore":false}""") }
                     path == "/api/company/acme/state" -> ok(state.replace("{\"me\":", "{\"places\":{\"taken\":${if (crowded) 3 else 1},\"of\":3},\"me\":").let { if (crowded) it.replace("\"state\":\"sleeping\"", "\"state\":\"queued\"") else it }
                         .let { if (!moved) it else it.replace("\"warmth\":{\"state\":\"cold\"}", "\"warmth\":{\"state\":\"cold\"},\"model_moved\":${if (movedForATurn) MOVED.replace("\"lasts\":\"session\"", "\"lasts\":\"turn\"") else MOVED}").replace("\"warmth\":null", "\"warmth\":null,\"model_moved\":{\"from\":\"gpt-sol\",\"to\":\"gpt-sol\"}")
@@ -387,6 +406,58 @@ class LiveCompanyTest {
         assertEquals(listOf("12"), now.person("ada")!!.prs)
         assertEquals("main", now.person("morgan")!!.account)
         assertNull(now.person("ada")!!.account)
+    }
+
+    @Test fun `an agent with a change of model waiting is shown as it will wake unless it is in a turn, and says what it has or changes to`() {
+        assertEquals(listOf(null, null, null, null), open().snapshot.value.let { now -> listOf(now.person("morgan")!!.until, now.person("morgan")!!.changing, now.person("ada")!!.until, now.person("ada")!!.changing) })
+        // Not in a turn: the model and account it will wake on are shown, and what it has until then is kept.
+        pendingIn = "sleeping"
+        val now = open().snapshot.value
+        val morgan = now.person("morgan")!!
+        assertEquals(listOf("gpt-sol", "other", Until("claude-opus-5", "main", "low"), null), listOf(morgan.model, morgan.account, morgan.until, morgan.changing))
+        assertEquals("From its next turn. Until then: claude-opus-5 · low on main", morgan.until!!.says)
+        // Its badge is of what it will wake on, with that effort, though the account is not among those whose limits are known here.
+        assertEquals(RunsOn("gpt-sol", "sol", "openai", false, 3, "high", "other", 0), now.runsOn(morgan))
+        // An account and a model left to their defaults are drawn too, by what runs them.
+        pendingAs = """{"name":null,"runtime":"codex","account":null,"effort":null}"""
+        assertEquals(RunsOn("Default model", "sol", "openai", false, 0, null, null, 0), open().snapshot.value.let { it.runsOn(it.person("morgan")!!) })
+        // One that goes to an account known here is drawn with how full that is.
+        pendingAs = """{"name":"claude-fable-5","runtime":"claude","account":"main"}"""
+        assertEquals(RunsOn("claude-fable-5", "fable", "anthropic", false, 0, null, "main", 95), open().snapshot.value.let { it.runsOn(it.person("morgan")!!) })
+        // Two that wake on a model left to its default, by different makers, are each drawn by their own.
+        pendingAs = """{"name":null,"runtime":"codex","account":null}"""
+        pendingAda = """{"name":null,"runtime":"claude","account":null}"""
+        adaBetweenTurns = true
+        val both = open().snapshot.value
+        assertEquals(listOf(RunsOn("Default model", "sol", "openai", false, 0, null, null, 0), RunsOn("Default model", "sonnet", "anthropic", false, 0, null, null, 0)),
+            listOf("morgan", "ada").map { both.runsOn(both.person(it)!!) })
+        adaBetweenTurns = false
+        pendingAda = """{"name":null,"runtime":7,"account":" main ","effort":""}"""
+        // What it has until then is on the account the server names for it, not the first of that maker.
+        onSecondAccount = true
+        assertEquals(Until("claude-opus-5", "spare", "low"), open().snapshot.value.person("morgan")!!.until)
+        onSecondAccount = false
+        pendingAs = """{"name":"gpt-sol","runtime":"codex","account":"other","effort":"high"}"""
+        // In a turn: what it runs on is shown, and what it changes to is said. A model left to the account is its default.
+        val ada = now.person("ada")!!
+        assertEquals(listOf("gpt-sol", null, Changing(null, "main")), listOf(ada.model, ada.until, ada.changing))
+        assertEquals("Changes to its default model on main at its next turn", ada.changing!!.says)
+        // The reader is no agent.
+        assertEquals(listOf("x", null, null), now.person("manu")!!.let { listOf(it.model, it.until, it.changing) })
+        // One whose last turn still ends is in a turn.
+        pendingIn = "pausing"
+        val turning = open().snapshot.value
+        assertEquals(listOf("claude-opus-5", "main", null, Changing("gpt-sol", "other")), turning.person("morgan")!!.let { listOf(it.model, it.account, it.until, it.changing) })
+        assertEquals(RunsOn("claude-opus-5", "opus", "anthropic", false, 0, null, "main", 95), turning.runsOn(turning.person("morgan")!!))
+        assertEquals("Changes to gpt-sol on other at its next turn", Changing("gpt-sol", "other").says)
+        // What waits is read as text that says something; what is left to a default is null, and what is no change is none.
+        fun read(json: String) = wakesOn(kotlinx.serialization.json.Json.parseToJsonElement(json))
+        assertEquals(WakesOn("a", "claude", "main", "high"), read("""{"name":"a","runtime":"claude","account":"main","effort":"high"}"""))
+        assertEquals(WakesOn(null, null, null, null), read("""{"name":7,"runtime":null,"account":"  "}"""))
+        assertEquals(listOf(null, null, null, null), listOf("null", """"gpt-sol"""", "[]", "true").map(::read))
+        assertNull(wakesOn(null))
+        assertEquals(listOf("From its next turn. Until then: its default model", "From its next turn. Until then: a · high", "Changes to its default model at its next turn"),
+            listOf(Until(null, null, null).says, Until("a", null, "high").says, Changing(null, null).says))
     }
 
     @Test fun `a limit shows how much is used, how far through it is and when it ends`() {
