@@ -131,6 +131,18 @@ class SessionTest {
         assertEquals(listOf(false, true, false), steps.map { it.ofScript })
     }
 
+    @Test fun `a notice marked as sent at once is read as one sent as urgent`() {
+        fun read(mark: String) = toldOf("[Harness notices: 2 new]\n1. $mark@morgan in C-5:77 \"Forms\": Stop.\n2. ${mark}T-7 \"Form\" reopened\n\nThese are automated notices from the harness, not a person speaking in this session.")!!.items
+        fun urgent(items: List<ToldItem>) = items.map { (it as? ToldItem.Heard)?.urgent ?: (it as? ToldItem.Notice)?.urgent ?: false }
+        assertEquals(listOf(true, true), urgent(read("(sent at once) ")))
+        // The mark is taken off before the notice is read, so who posted and where is known as with the earlier wording.
+        assertEquals(read("(URGENT) "), read("(sent at once) "))
+        assertEquals(listOf(false, false), urgent(read("")))
+        assertEquals(read("").map { it::class }, read("(sent at once) ").map { it::class })
+        // Words of the same kind that are not the mark are part of the notice.
+        assertEquals(listOf(false, false), urgent(read("(sent later) ")))
+    }
+
     @Test fun `notices are told apart, with the standing words and the company's own notes taken out`() {
         val told = toldOf("""[Harness notices: 3 new]
 1. @manu in C-9:41 "@manu ↔ @ada": ping

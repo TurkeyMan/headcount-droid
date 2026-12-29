@@ -82,11 +82,13 @@ private fun handoverOf(text: String): ToldItem.Handover? {
     return null
 }
 
+private val URGENT_MARKS = listOf("(URGENT) ", "(sent at once) ")
+
 /** One notice as the company words it for the agent, with no heading around it. */
 fun noticeOf(text: String): ToldItem {
-    // The company marks a notice sent as urgent before its words.
-    if (!text.startsWith("(URGENT) ")) return worded(text)
-    return when (val item = worded(text.removePrefix("(URGENT) "))) {
+    // The company marks a notice sent as urgent before its words. The mark has had two wordings, and both are read.
+    val mark = URGENT_MARKS.firstOrNull { text.startsWith(it) } ?: return worded(text)
+    return when (val item = worded(text.removePrefix(mark))) {
         is ToldItem.Heard -> item.copy(urgent = true)
         is ToldItem.Notice -> item.copy(urgent = true)
         is ToldItem.Handover -> item.copy(urgent = true)
