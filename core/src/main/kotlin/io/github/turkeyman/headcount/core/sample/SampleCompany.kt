@@ -85,6 +85,7 @@ import io.github.turkeyman.headcount.core.model.Snapshot
 import io.github.turkeyman.headcount.core.model.TicketDetail
 import io.github.turkeyman.headcount.core.model.TicketItem
 import io.github.turkeyman.headcount.core.model.TicketSummary
+import io.github.turkeyman.headcount.core.model.Until
 import io.github.turkeyman.headcount.core.model.Warmth
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -653,7 +654,10 @@ private fun people(): List<Person> = listOf(
     agent("quinn", "Quinn", "Reviewer", AgentState.Paused, "morgan", GPT, "Sol", Effort.High, "Paused: weekly limit reached, resumes in 3 h", warmth = Warmth.Cold),
     agent("jules", "Jules", "Coder", AgentState.Failed, "steve", SPARE, "Haiku 4.5", Effort.Low, "Could not start: no account available", listOf("T-433")),
     Person("sasha", "Sasha", "Designer", PersonKind.Human, AgentState.Human, "manu"),
-) + crowd()
+).map(::waking) + crowd()
+
+/** One of them has a change of model waiting for its next turn: what it will wake on is what is shown, and what it has till then is kept beside. */
+private fun waking(p: Person): Person = if (p.handle != "quinn") p else p.copy(account = WORK, model = "Opus 5.5", until = Until(p.model, p.account, p.effort?.name?.lowercase()))
 
 private val CROWD = listOf("Nora", "Felix", "Iris", "Otto", "Lena", "Hugo", "Mira", "Theo", "Zoe", "Ravi", "Elsa", "Jonas", "Kira", "Milo", "Tess", "Abel", "Vera", "Luca")
 

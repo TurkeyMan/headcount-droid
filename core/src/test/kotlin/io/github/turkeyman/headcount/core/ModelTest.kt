@@ -72,7 +72,11 @@ class ModelTest {
         assertEquals(Warmth.Warm, now.warmthOf(now.person("morgan")!!))
         assertEquals(Warmth.Cold, now.warmthOf(now.person("quinn")!!))
         assertNull(now.warmthOf(now.person("sasha")!!))
-        assertEquals(100, now.runsOn(now.person("quinn")!!)?.used)
+        // A change of model waits for her next turn: the badge is of what she will wake on, and what she has until then is kept.
+        val quinn = now.person("quinn")!!
+        assertEquals(listOf("Opus 5.5", "Claude Max · work", 71), now.runsOn(quinn)!!.let { listOf(it.name, it.account, it.used) })
+        assertEquals(io.github.turkeyman.headcount.core.model.Until("Sol", "ChatGPT Pro", "high"), quinn.until)
+        assertEquals(100, now.accounts.first { it.name == "ChatGPT Pro" }.fullest?.used)
     }
 
     @Test fun `answering a decision takes it off what waits`() = runBlocking {

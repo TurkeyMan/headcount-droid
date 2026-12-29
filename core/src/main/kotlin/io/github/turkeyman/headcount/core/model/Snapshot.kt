@@ -54,10 +54,13 @@ data class Snapshot(
 
     /** What a person runs on, or null for someone who runs on nothing known. */
     fun runsOn(person: Person): RunsOn? {
-        val model = models.firstOrNull { it.name == person.model } ?: return null
-        val account = accounts.firstOrNull { it.name == person.account } ?: return null
+        val model = person.wakes ?: models.firstOrNull { it.name == person.model } ?: return null
+        // One shown as it will wake is drawn whatever is known of the account it goes to: that may be left to a default,
+        // or be one whose limits are not among those known here.
+        val account = accounts.firstOrNull { it.name == person.account }
+        if (account == null && person.until == null) return null
         return RunsOn(model.name, model.key, model.maker.lowercase(), model.old, person.effort?.let { it.ordinal + 1 } ?: 0,
-            person.effort?.name?.lowercase(), account.name, account.fullest?.used ?: 0, person.moved)
+            person.effort?.name?.lowercase(), account?.name ?: person.account, account?.fullest?.used ?: 0, person.moved)
     }
 
     /** What an address stands for. An address that names nothing is described as missing, never thrown on. */

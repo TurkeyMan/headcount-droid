@@ -210,6 +210,16 @@ fun Meter(window: LimitWindow, modifier: Modifier = Modifier, label: String? = w
     }
 }
 
+/**
+ * Stands before the badge of the model an agent will wake on, a change that waits for its next turn: an arrow leads
+ * to the badge, as what comes. It says so in words, with what the agent runs on until then.
+ */
+@Composable
+fun Waking(until: io.github.turkeyman.headcount.core.model.Until) {
+    val says = until.says
+    BasicText("→", Modifier.semantics { contentDescription = says }, Hc.type.tiny.copy(color = Hc.colors.ink2, fontWeight = FontWeight.Bold))
+}
+
 /** A reference to a thing, as a chip that opens it. */
 @Composable
 fun RefChip(text: String, modifier: Modifier = Modifier, large: Boolean = false, onTap: () -> Unit) {

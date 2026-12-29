@@ -2,6 +2,11 @@ package io.github.turkeyman.headcount.core.serve
 
 import io.github.turkeyman.headcount.core.Company
 import io.github.turkeyman.headcount.core.model.Account
+import io.github.turkeyman.headcount.core.model.Changing
+import io.github.turkeyman.headcount.core.model.DEFAULT_MODEL
+import io.github.turkeyman.headcount.core.model.Effort
+import io.github.turkeyman.headcount.core.model.Until
+import io.github.turkeyman.headcount.core.model.wakesOn
 import io.github.turkeyman.headcount.core.model.AccountOptions
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.AgentContext
@@ -189,7 +194,7 @@ class LiveCompany private constructor(
         val tickets = (client.read(id, "tickets") as? JsonArray).orEmpty().map { summary(it.obj()) }
         // What a person has in hand is the ticket their session is on, then the tickets given to them that are under way.
         // A session that was not started from a ticket is on none, so without the second its holder would seem idle.
-        val people = people(state, accounts).map { p -> p.copy(unread = direct[p.handle] ?: 0, tickets = (p.tickets + tickets.filter { it.assignee == p.handle && it.status in UNDER_WAY }.map { it.id }).distinct()) }
+        val people = waking(state, people(state, accounts), accounts).map { p -> p.copy(unread = direct[p.handle] ?: 0, tickets = (p.tickets + tickets.filter { it.assignee == p.handle && it.status in UNDER_WAY }.map { it.id }).distinct()) }
         kept.seen.putIfAbsent(STARTED, 0)
         val inbox = (client.read(id, "inbox") as? JsonArray).orEmpty().map { it.obj() }.filter { it.int("read") == 0 }
         kept.keep()
@@ -214,11 +219,35 @@ class LiveCompany private constructor(
                 .sortedWith(compareByDescending<JsonObject> { it.text("finished_at") }.thenByDescending { it.text("handle") })
                 .map { s -> Person(s.text("handle"), s.textOrNull("display") ?: s.text("name"), s.list("positions").joinToString(", ") { it.text("title") }, PersonKind.Agent, AgentState.Retired, null,
                     doing = listOfNotNull(if (s.flag("admin_retired")) "Retired by a person" else "Finished", s.textOrNull("finished_at")?.let(::ago)).joinToString(" ")) },
-            models = people.mapNotNull { p -> p.model?.let { ModelInfo(it, sign(it, p.account, accounts), accounts.firstOrNull { a -> a.name == p.account }?.maker ?: "") } }.distinctBy { it.name },
+            models = people.mapNotNull { p -> p.model?.let { (accounts.firstOrNull { a -> a.name == p.account }?.maker ?: "").let { maker -> ModelInfo(it, sign(it, maker), maker) } } }.distinctBy { it.name },
         )
     }
 
     // ----- the team -----
+
+    /**
+     * A change of model that waits for an agent's next turn, as Serve tells it with the agent's model. In a turn the
+     * agent runs on what it has, and is shown so, with what it changes to beside it. At any other time it is shown as
+     * it will wake, with what it has until then. Older servers tell none, and all is as it was.
+     */
+    private fun waking(state: JsonObject, people: List<Person>, accounts: List<Account>): List<Person> {
+        val told = state.list("staff").associateBy { it.text("handle") }
+        return people.map { p ->
+            val staff = told[p.handle]?.takeIf { p.kind == PersonKind.Agent } ?: return@map p
+            val next = wakesOn((staff["model"] as? JsonObject)?.get("pending")) ?: return@map p
+            if (staff.text("state") in IN_A_TURN) p.copy(changing = Changing(next.name, next.account))
+            // What it has until then is on the account the server names for it, where it names one: the first account of its
+            // maker need not be the one.
+            // Whose it is comes from the account it goes to, or else from what the server says runs it: that account may be
+            // left to a default, or not be among those known here. It is kept with this agent, as a model left to a default
+            // has one name whoever makes it.
+            else (next.name ?: DEFAULT_MODEL).let { name ->
+                val maker = accounts.firstOrNull { it.name == next.account }?.maker ?: next.runtime?.let { MAKERS[it] }.orEmpty()
+                p.copy(model = name, account = next.account, effort = next.effort?.let { told -> Effort.entries.firstOrNull { it.name.equals(told, ignoreCase = true) } },
+                    until = Until(p.model, staff.textOrNull("account") ?: p.account, staff.textOrNull("effort")), wakes = ModelInfo(name, sign(name, maker), maker))
+            }
+        }
+    }
 
     /** How many agents work, in words, while the server can run no more. A server that runs no agents, or an older one, does not say how many it can run. */
     private fun fullOf(state: JsonObject): String? = (state["places"] as? JsonObject)?.takeIf { it.value("of") != null && it.int("taken") >= it.int("of") }?.let { "${it.int("taken")} of ${it.int("of")} agents working" }
@@ -315,8 +344,8 @@ class LiveCompany private constructor(
     })
 
     /** The sign drawn for a model: its family where the name gives one, otherwise its maker's usual one. */
-    private fun sign(model: String, account: String?, accounts: List<Account>): String =
-        SIGNS.firstOrNull { model.contains(it, ignoreCase = true) } ?: when (accounts.firstOrNull { it.name == account }?.maker) { "OpenAI" -> "sol"; "Google" -> "carbon"; else -> "sonnet" }
+    private fun sign(model: String, maker: String): String =
+        SIGNS.firstOrNull { model.contains(it, ignoreCase = true) } ?: when (maker) { "OpenAI" -> "sol"; "Google" -> "carbon"; else -> "sonnet" }
 
     // ----- what waits on the reader -----
 
@@ -948,6 +977,8 @@ private val REASONS = linkedMapOf("waiting" to "Waiting on someone", "blocked" t
         private const val RESET_TOGETHER_MS = 60_000L
         private const val PLANS_MS = 600_000L
         private val FABLE_KEY = Regex("^claude:model:.*fable", RegexOption.IGNORE_CASE)
+        /** The states in which an agent is in a turn, and so runs on what it has. */
+        private val IN_A_TURN = setOf("working", "pausing")
 
         /** How the company begins its answer where it has no article of the name asked for. */
         private const val NO_ARTICLE = "No such knowledge base article"
