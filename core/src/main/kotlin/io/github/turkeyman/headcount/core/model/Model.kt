@@ -261,7 +261,14 @@ data class Picture(val name: String, val data: String) {
     }
 }
 
-data class Talk(val messages: List<Message> = emptyList(), val peer: Boolean = false, val delivery: String? = null, val about: ChatAbout? = null)
+/**
+ * A chat as it stands. For one with another company: [delivery] is what became of what was last sent, [sending] whether
+ * more can be written ("open", "apart" while the two companies are not paired, "closed" once theirs would not take the
+ * chat), [refused] why theirs would not, [waiting] how many messages still wait to go, and [certain] false for a chat
+ * from before companies were paired whose company cannot be told any more. Each is null where the server did not say.
+ */
+data class Talk(val messages: List<Message> = emptyList(), val peer: Boolean = false, val delivery: String? = null, val about: ChatAbout? = null,
+    val sending: String? = null, val refused: String? = null, val waiting: Int? = null, val certain: Boolean? = null)
 
 /** What a chat is besides its posts: its name, what it is meant to settle, who is in it, and once it was concluded, what came of it. */
 data class ChatAbout(val title: String, val agenda: String, val tags: List<String>, val members: List<String>, val concluded: Boolean, val summary: String)

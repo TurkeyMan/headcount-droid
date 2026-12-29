@@ -41,6 +41,9 @@ import io.github.turkeyman.headcount.core.model.LimitPart
 import io.github.turkeyman.headcount.core.model.partSays
 import io.github.turkeyman.headcount.core.model.partTold
 import io.github.turkeyman.headcount.core.model.TicketSummary
+import io.github.turkeyman.headcount.core.model.Talk
+import io.github.turkeyman.headcount.core.model.deliverySays
+import io.github.turkeyman.headcount.core.model.shut
 import io.github.turkeyman.headcount.core.pauseWays
 import io.github.turkeyman.headcount.core.model.Turn
 import io.github.turkeyman.headcount.core.addPeopleForm
@@ -128,6 +131,7 @@ class LiveCompanyTest {
     @Volatile private var k2: String? = ROLE_NOTE
     // Whether the notices were marked as read, whether the answer to that is lost, and whether they cannot be listed.
     @Volatile private var marked = false
+    @Volatile private var apart = ""
     @Volatile private var markLost = false
     @Volatile private var inboxFails = false
     @Volatile private var inboxOdd = false
@@ -257,7 +261,7 @@ class LiveCompanyTest {
                     path == "/api/company/acme/memory?scope=P%3Aweb" -> ok("""{"entries":[{"key":"taken","summary":"Here already"}]}""")
                     path == "/api/company/acme/accounts" -> ok("""{"accounts":[{"name":"main","usage":{"models":[{"id":"claude-opus-5","default_effort":"high"}]}}]}""")
                     path == "/api/company/acme/model-options" -> ok("""{"models":[{"id":"claude-opus-5","name":"Opus 5","provider":"claude","accounts":["main"],"effort_by_account":{"main":["low","high"]}},{"id":"gpt-sol","name":"gpt-sol","provider":"codex","accounts":["spare","other"],"uses":3},{"id":"gpt-sol-mini","name":"gpt-sol-mini","provider":"codex","accounts":["spare"]}]}""")
-                    path == "/api/company/acme/conversation/C-6" -> ok("""{"id":"C-6","cross_company":true,"delivery":"queued","messages":[{"id":95,"author":"@design:alex","at":"2026-01-01T11:50:00Z","body":"Our T-3"}]}""")
+                    path == "/api/company/acme/conversation/C-6" -> ok("""{"id":"C-6","cross_company":true,"delivery":"queued","messages":[{"id":95,"author":"@design:alex","at":"2026-01-01T11:50:00Z","body":"Our T-3"}]}""".let { if (apart.isEmpty()) it else it.replace(""""delivery":"queued"""", apart) })
                     path == "/api/company/acme/conversation/C-5?around_id=40&before=8&after=8" -> ok("""{"id":"C-5","messages":[{"id":40,"author":"@ada","at":"2026-01-01T08:00:00Z","body":"early"}]}""")
                     path == "/api/company/acme/conversation/C-2" -> ok("""{"id":"C-2","title":"Naming","agenda":"What to call it","tags":["name"],"members":["@manu","@ada","@morgan"],"status":"concluded","summary":"It is called Headcount.","messages":[]}""")
                     path == "/api/company/acme/conversation/C-5" -> ok("""{"id":"C-5","title":"Planning","members":["@manu","@morgan"],"status":"open","messages":[{"id":90,"author":"@ada","at":"2026-01-01T11:50:00Z","body":"nearly"}]}""")
@@ -555,6 +559,26 @@ class LiveCompanyTest {
         assertEquals("With @design:alex, of another company", now.describe(Address.chat("C-6")).subtitle)
         assertEquals("in progress", now.tickets.single().status)
         assertEquals("deploy", now.articles.single().slug)
+    }
+
+    @Test fun `a chat with another company tells what is held or refused, and takes only what is said in the shape it is sent in`() = runBlocking {
+        val company = open()
+        suspend fun read(said: String): Talk { apart = said; return company.talk(Address.chat("C-6")).first() }
+        val held = read(""""delivery":"held","sending":"apart","waiting":2,"certain":true""")
+        assertEquals(listOf("held", "apart", null, 2, true), listOf(held.delivery, held.sending, held.refused, held.waiting, held.certain))
+        assertEquals("Your last 2 messages wait here: the two companies are not paired at present. They are sent by themselves once a manager of each has agreed.", held.deliverySays)
+        assertEquals("Nothing more can be sent until a manager of each company has agreed to pair them.", held.shut)
+        val refused = read(""""delivery":"refused","sending":"closed","refused":"They ended the pairing.","waiting":0""")
+        assertEquals("Not delivered. Their company did not accept this chat: They ended the pairing.", refused.deliverySays)
+        assertEquals("This chat takes no more messages.", refused.shut)
+        // A chat from before pairs: the server marks it, and nothing is promised of what waits in it.
+        val old = read(""""delivery":"held","sending":"apart","waiting":1,"certain":false""")
+        assertEquals("Your last message waits here, and pairing the companies will not send it. It can no longer be told for certain which company this chat was with.", old.deliverySays)
+        assertEquals("This chat takes no more messages.", old.shut)
+        // Said in another shape, each is as if it was not said, and the chat stays open.
+        val odd = read(""""delivery":"queued","sending":"shut","refused":7,"waiting":"3","certain":"false"""")
+        assertEquals(listOf<Any?>(null, null, null, null, null), listOf(odd.sending, odd.refused, odd.waiting, odd.certain, odd.shut))
+        assertEquals("Your last message is on its way to their company.", odd.deliverySays)
     }
 
     @Test fun `a chat with another company marks what they wrote, and a post from further back is read with those around it`() = runBlocking {
