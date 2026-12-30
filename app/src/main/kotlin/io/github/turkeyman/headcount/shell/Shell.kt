@@ -341,7 +341,7 @@ private fun OpenViews(now: Snapshot, workspace: Workspace, onDone: () -> Unit) {
                     described.subtitle?.let { T(it, style = Hc.type.small, color = c.ink2) }
                 }
                 Count(described.unread)
-                if (workspace.drafts[address.key].isNullOrBlank().not()) T("draft", Modifier.padding(start = 8.dp), Hc.type.tiny, c.ink3)
+                if (!workspace.drafts[address.key].isNullOrBlank() || !workspace.pictures[address.key].isNullOrEmpty()) T("draft", Modifier.padding(start = 8.dp), Hc.type.tiny, c.ink3)
                 IconButton("close", "Close ${described.title}", c.ink2) { workspace.close(address); if (workspace.open.isEmpty()) onDone() }
             }
         }

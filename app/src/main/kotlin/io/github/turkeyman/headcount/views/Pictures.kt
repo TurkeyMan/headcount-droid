@@ -1,5 +1,6 @@
 // Pictures chosen to go with a message: picked with the phone's own photo picker, which needs no permission, and
-// kept in a tray above the field until the message is sent.
+// kept in a tray above the field until the message is sent. They wait with the unsent text, which keeps them on the
+// device.
 package io.github.turkeyman.headcount.views
 
 import android.content.Context
@@ -31,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import io.github.turkeyman.headcount.core.Waiting
 import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.theme.Dim
 import io.github.turkeyman.headcount.theme.Hc
@@ -41,34 +43,41 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** A picture waiting to be sent: what Serve is given, and a small copy to show in the tray. */
-class Picked(val picture: Picture, val small: ImageBitmap?)
+/** A picture waiting to be sent: what it waits as, what Serve is given, and a small copy to show in the tray. */
+class Picked(val waiting: Waiting, val picture: Picture, val small: ImageBitmap?)
 
-/** Reads one chosen picture. Gives the reason in words where it cannot be sent. */
-private fun read(context: Context, uri: Uri, index: Int): Result<Picked> = runCatching {
-    val kind = Picture.KINDS[context.contentResolver.getType(uri)] ?: error("Only PNG, JPEG, GIF and WebP pictures can be sent.")
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("That picture could not be read.")
-    if (bytes.size > Picture.MOST_BYTES) error("A picture can be 5 MB at most.")
-    // The small copy is decoded at a fraction of the size, so a large photo costs little to show.
+/** A small copy of the picture in [bytes], decoded at a fraction of the size, so a large photo costs little to show. */
+private fun small(bytes: ByteArray): ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     var sample = 1
     while (bounds.outWidth / (sample * 2) >= 160 && bounds.outHeight / (sample * 2) >= 160) sample *= 2
-    val small = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-    Picked(Picture("picture-${index + 1}.$kind", Base64.encodeToString(bytes, Base64.NO_WRAP)), small?.asImageBitmap())
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+}
+
+/** A picture that waited from before, read again as [picture]. It is decoded here: not for the main thread. */
+fun picked(waiting: Waiting, picture: Picture) = Picked(waiting, picture, try { small(Base64.decode(picture.data, Base64.DEFAULT)) } catch (_: IllegalArgumentException) { null })
+
+/** Reads one chosen picture and has [shelve] keep it. Gives the reason in words where it cannot be sent. */
+private fun read(context: Context, uri: Uri, index: Int, shelve: (Picture) -> Waiting): Result<Picked> = runCatching {
+    val kind = Picture.KINDS[context.contentResolver.getType(uri)] ?: error("Only PNG, JPEG, GIF and WebP pictures can be sent.")
+    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("That picture could not be read.")
+    if (bytes.size > Picture.MOST_BYTES) error("A picture can be 5 MB at most.")
+    val picture = Picture("picture-${index + 1}.$kind", Base64.encodeToString(bytes, Base64.NO_WRAP))
+    Picked(shelve(picture), picture, small(bytes))
 }
 
 /**
- * Gives a function that opens the photo picker for up to [room] more pictures. What was chosen comes to [onPicked],
- * with the reason for any that could not be taken.
+ * Gives a function that opens the photo picker for up to [room] more pictures. Each chosen is kept by [shelve], and
+ * they come to [onPicked] with the reason for any that could not be taken.
  */
 @Composable
-fun rememberPicturePicker(room: Int, onPicked: (List<Picked>, String?) -> Unit): () -> Unit {
+fun rememberPicturePicker(room: Int, shelve: (Picture) -> Waiting, onPicked: (List<Picked>, String?) -> Unit): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val take: (List<Uri>) -> Unit = { uris ->
         scope.launch {
-            val read = withContext(Dispatchers.IO) { uris.take(room).mapIndexed { index, uri -> read(context, uri, index) } }
+            val read = withContext(Dispatchers.IO) { uris.take(room).mapIndexed { index, uri -> read(context, uri, index, shelve) } }
             val why = read.firstNotNullOfOrNull { it.exceptionOrNull()?.message } ?: "Only ${Picture.MOST} pictures go with one message.".takeIf { uris.size > room }
             onPicked(read.mapNotNull { it.getOrNull() }, why)
         }
