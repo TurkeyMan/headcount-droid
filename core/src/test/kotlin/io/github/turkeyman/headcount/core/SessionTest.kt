@@ -20,6 +20,7 @@ import io.github.turkeyman.headcount.core.model.ToldItem
 import io.github.turkeyman.headcount.core.model.UnreadChat
 import io.github.turkeyman.headcount.core.model.gathered
 import io.github.turkeyman.headcount.core.model.noticeOf
+import io.github.turkeyman.headcount.core.model.shellTokens
 import io.github.turkeyman.headcount.core.model.stepOf
 import io.github.turkeyman.headcount.core.model.toldOf
 import org.junit.Assert.assertEquals
@@ -307,5 +308,22 @@ These are automated notices from the harness, not a person speaking in this sess
         val session = SessionRecord("S-2", "working", 1, 0, 0, emptyList(), arriving = listOf(
             Arriving("w1", ToldItem.Typed(null, "tab"), true), Arriving("t1", ToldItem.Notice("tickets", "tab", ""), false), Arriving("w2", ToldItem.Typed(null, "tab"), true)))
         assertEquals(listOf(Drawn("t1:notice", "tab"), Drawn("w1:typed", "tab", markdown = true), Drawn("w2:typed", "tab", listOf("arriving:S-2/rest"), true)), session.arrivingDrawn(1))
+    }
+
+    @Test fun `a command is cut up for colouring and nothing is lost`() {
+        fun kinds(text: String, language: String = "bash") = shellTokens(text, language).filter { it.text.isNotBlank() }.map { "${it.part.name.lowercase()}:${it.text}" }
+        assertEquals(listOf("command:cd", "plain:ui", "operator:&&", "command:git", "plain:log", "flag:--oneline", "plain:-3", "text:\"a b\"", "operator:|", "command:head", "variable:\$N", "comment:# last"),
+            kinds("cd ui && git log --oneline -3 \"a b\" | head \$N # last"))
+        assertEquals(listOf("plain:FOO=1", "command:npm", "plain:test", "operator:>", "plain:out.log", "operator:2>&1"), kinds("FOO=1 npm test > out.log 2>&1"))
+        assertEquals(listOf("command:Get-ChildItem", "flag:-Recurse", "variable:\$env", "plain::TEMP"), kinds("Get-ChildItem -Recurse \$env:TEMP", "powershell"))
+        // A new line starts a new program, unless the line before goes on into it.
+        assertEquals(listOf("command:ls", "command:pwd"), kinds("ls\npwd"))
+        assertEquals(listOf("command:ls", "plain:\\", "plain:pwd"), kinds("ls \\\n  pwd"))
+        for (text in listOf("echo \"unclosed", "a 'b\nc' d\n  e", "x=\$(ls | wc -l); echo \${x}#y", "ls \n", ""))
+            assertEquals(text, shellTokens(text).joinToString("") { it.text })
+        // The shell a command was written for is read from the tool, or from the program it was handed to.
+        assertEquals(StepIs.Shell("", "Get-ChildItem", "powershell"), stepOf("PowerShell", """{"command":"Get-ChildItem"}"""))
+        assertEquals(StepIs.Shell("", "ls", "powershell"), stepOf("shell", """{"command":["pwsh","-Command","ls"]}"""))
+        assertEquals("bash", (stepOf("Bash", """{"command":"ls"}""") as StepIs.Shell).language)
     }
 }

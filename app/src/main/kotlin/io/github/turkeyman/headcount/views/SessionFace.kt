@@ -48,6 +48,8 @@ import io.github.turkeyman.headcount.core.model.Drawn
 import io.github.turkeyman.headcount.core.model.Found
 import io.github.turkeyman.headcount.core.model.SessionPart
 import io.github.turkeyman.headcount.core.model.SessionRecord
+import io.github.turkeyman.headcount.core.model.ShellPart
+import io.github.turkeyman.headcount.core.model.shellTokens
 import io.github.turkeyman.headcount.core.model.Step
 import io.github.turkeyman.headcount.core.model.StepField
 import io.github.turkeyman.headcount.core.model.StepIs
@@ -294,10 +296,28 @@ private fun Words(key: String, fold: String, says: String?, r: Reading) {
     if (r.isOpen(fold)) Md(key, r)
 }
 
+/** A stretch drawn as written, in a block. A command is given the [shell] it was written for, and its parts are told apart by colour. */
 @Composable
-private fun Block(key: String, r: Reading, ground: Color = Hc.colors.panel, ink: Color = Hc.colors.ink) {
+private fun Block(key: String, r: Reading, ground: Color = Hc.colors.panel, ink: Color = Hc.colors.ink, shell: String? = null) {
     val words = r.said[key] ?: return
-    val marked = io.github.turkeyman.headcount.ui.marked(androidx.compose.ui.text.AnnotatedString(words.text), r.sought, androidx.compose.ui.text.SpanStyle(background = Hc.colors.waiting.copy(alpha = 0.45f)),
+    val c = Hc.colors
+    val text = if (shell == null) androidx.compose.ui.text.AnnotatedString(words.text) else remember(words.text, shell, c) {
+        androidx.compose.ui.text.buildAnnotatedString {
+            for (token in shellTokens(words.text, shell)) {
+                val look = when (token.part) {
+                    ShellPart.Command -> androidx.compose.ui.text.SpanStyle(color = c.accent, fontWeight = FontWeight.SemiBold)
+                    ShellPart.Text -> androidx.compose.ui.text.SpanStyle(color = c.working)
+                    ShellPart.Variable -> androidx.compose.ui.text.SpanStyle(color = c.waiting)
+                    ShellPart.Flag -> androidx.compose.ui.text.SpanStyle(color = c.ink2, fontWeight = FontWeight.SemiBold)
+                    ShellPart.Operator -> androidx.compose.ui.text.SpanStyle(color = c.ink3, fontWeight = FontWeight.Bold)
+                    ShellPart.Comment -> androidx.compose.ui.text.SpanStyle(color = c.ink3, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                    ShellPart.Plain -> null
+                }
+                if (look == null) append(token.text) else { pushStyle(look); append(token.text); pop() }
+            }
+        }
+    }
+    val marked = io.github.turkeyman.headcount.ui.marked(text, r.sought, androidx.compose.ui.text.SpanStyle(background = Hc.colors.waiting.copy(alpha = 0.45f)),
         r.gone(key), androidx.compose.ui.text.SpanStyle(background = Hc.colors.accent.copy(alpha = 0.55f)))
     io.github.turkeyman.headcount.ui.Sought(io.github.turkeyman.headcount.ui.Shown(marked, io.github.turkeyman.headcount.ui.placeOf(words.text, r.sought, r.gone(key))),
         Modifier.fillMaxWidth().background(ground, Shape).padding(8.dp), Hc.type.mono.copy(color = ink))
@@ -557,8 +577,9 @@ private fun StepRow(step: Step, prefix: String, r: Reading) {
                 when (about) {
                     is StepIs.File -> { about.paths.forEachIndexed { i, path -> PathLine("${step.n}:path:$i", path, r) }; Block("${step.n}:in", r) }
                     is StepIs.Headcount -> Fields(step, about.fields, r)
+                    is StepIs.Shell -> Block("${step.n}:in", r, shell = about.language)
                     is StepIs.Tool -> { val named = about.fields; if (!named.isNullOrEmpty()) Fields(step, named, r) else Block("${step.n}:in", r) }
-                    // A command, a script, or words that were not sent: what the step was given, as it was written.
+                    // A script, or words that were not sent: what the step was given, as it was written.
                     else -> Block("${step.n}:in", r)
                 }
                 Result(step, r)
