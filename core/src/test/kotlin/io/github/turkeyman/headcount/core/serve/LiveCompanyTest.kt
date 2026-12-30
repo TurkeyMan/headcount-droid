@@ -168,6 +168,8 @@ class LiveCompanyTest {
     private val MOVED = """{"from":"claude-fable-5","to":"claude-opus-5","by":"claude","reason":"safeguards","text":"Moved by Claude","detail":"Flagged by a classifier","lasts":"session"}"""
     // Whether the company says that its agents are not the reader's to add or manage.
     @Volatile private var noWorkers = false
+    // Whether the server pairs companies, and so tells whoever manages this one of its pairs.
+    @Volatile private var pairing = false
     private val state = """{"me":"manu","stopped":2,"unread":3,
       "decisions":[{"id":"D-7","kind":"decision","from":"@riley","ticket":"T-3","question":"Which way?","options":["Left","Right"],"status":"open","asked_at":"2026-01-01T10:00:00Z","card":"card-1","why_yours":"You own it","context":null}],
       "accounts":[{"name":"main","provider":"claude","windows":[{"key":"k","duration_ms":18000000,"label":"5-hour","used_pct":16.4,"resets_at":"2026-01-01T13:00:00+00:00"},{"key":"f","label":"Fable","used_pct":95,"resets_at":"2026-01-03T12:00:00+00:00"},{"key":"g","label":"Credit","used_pct":40,"resets_at":null}]}],
@@ -348,6 +350,7 @@ class LiveCompanyTest {
                         if (tool == "conv_post" && "never answered" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
                         ok(if (tool == "worker_spawn") """{"ok":true,"result":{"worker":"@w1","session":"S-12"}}""" else if (tool == "ticket_create") """{"ok":true,"result":"T-9 created and assigned to @ada."}""" else if (tool == "conv_open" && "\"title\"" in posted.last().second) """{"ok":true,"result":"Opened C-12 with @ada, @morgan."}""" else if (tool == "item_set" && "\"reason\"" !in posted.last().second) """{"ok":false,"error":"Say why: @ada works on this."}""" else if (tool == "subscriptions") """{"ok":true,"result":[{"id":4,"target_type":"ticket","target":"T-3","project":null,"unassigned_only":0}]}""" else if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
                     }
+                    path == "/api/company/acme/pairs" && pairing -> ok("""{"server":"s-1","company":"c-1","pairs":[],"chats":[]}""")
                     else -> MockResponse().setResponseCode(404).setBody("""{"error":"Not found"}""")
                 }
             }
@@ -372,6 +375,27 @@ class LiveCompanyTest {
         val odd = company.search("the walrus").toList().last()
         assertTrue(odd.failed)
         assertEquals(listOf("Knowledge", "Chats"), odd.groups.map { it.title })
+    }
+
+    @Test fun `the page on other companies is listed only where the server tells of the company's pairs`() {
+        // One that pairs companies: the page stands last among the company's own, before the server's.
+        pairing = true
+        val pages = open().settings()
+        val at = pages.indexOfFirst { it.id == "pairs" }
+        assertEquals(listOf("Company", "Other companies"), pages[at].let { listOf(it.scope, it.title) })
+        assertEquals(listOf(true, false), listOf(pages[at - 1].scope == "Company", pages.drop(at + 1).any { it.scope == "Company" }))
+        // One that does not is not shown the page. It is asked again once the settings were opened without it, and shows it from then.
+        pairing = false
+        val company = open()
+        assertEquals(false, company.settings().any { it.id == "pairs" })
+        pairing = true
+        // The company is read again only while it is watched, as it is on the screen.
+        runBlocking {
+            val watching = launch(kotlinx.coroutines.Dispatchers.Default) { company.snapshot.collect {} }
+            try { kotlinx.coroutines.withTimeout(20_000) { while (company.settings().none { it.id == "pairs" }) kotlinx.coroutines.delay(100) } }
+            finally { watching.cancel() }
+        }
+        assertTrue(company.settings().any { it.id == "pairs" })
     }
 
     @Test fun `adding an agent is offered unless the company says its agents are not the reader's to manage`() {
