@@ -102,6 +102,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import io.github.turkeyman.headcount.core.serve.Pairs
+import io.github.turkeyman.headcount.core.serve.ClaudeMemories
 import io.github.turkeyman.headcount.core.serve.ServerSettings
 import io.github.turkeyman.headcount.core.serve.handleFromName
 import io.github.turkeyman.headcount.core.serve.ServeRefused
@@ -519,6 +520,32 @@ class SampleCompany : Company {
         return JsonObject(emptyMap())
     }
     private val pairs = Pairs({ readPairs() }, { path, body -> askPairs(path, body) }, "northwind")
+
+    // What Claude Code remembers in the sample, by folder: the name, the one line and the whole of each. The Web project works in the first.
+    private val claudeFolders = linkedMapOf(
+        "D--Code-web" to listOf(Triple("code-style", "Tabs, not spaces", "Use **tabs**."), Triple("deploy", "Deploy with the release script", "Deploy with the release script, never by hand.")),
+        "D--Notes" to listOf(Triple("reading-list", "Papers to read before the redesign", "Three papers on sync, in the shared folder.")))
+    private fun askClaude(path: String, body: JsonObject): JsonElement {
+        fun said(key: String) = (body[key] as? JsonPrimitive)?.content.orEmpty()
+        val held = notesOf(said("scope"))
+        val there = claudeFolders[said("folder")].orEmpty()
+        return when (path) {
+            "claude-memories/folders" -> buildJsonObject { put("folders", buildJsonArray { for ((folder, holds) in claudeFolders) add(buildJsonObject {
+                put("folder", folder); put("count", holds.size + 1); if (folder == "D--Code-web" && said("project") == "web") put("path", "D:\\Code\\web") }) }) }
+            "claude-memories/preview" -> buildJsonObject { put("rows", buildJsonArray {
+                for ((key, line, text) in there) add(buildJsonObject { put("file", "$key.md"); put("key", key); put("summary", line)
+                    put("status", held[key].let { if (it == null) "new" else if (it.first == line && it.second.text == text) "same" else "update" }) })
+                add(buildJsonObject { put("file", "empty.md"); put("key", JsonNull); put("status", "skip"); put("reason", "empty body") }) }) }
+            "claude-memories/import" -> {
+                val keys = (body["keys"] as? kotlinx.serialization.json.JsonArray).orEmpty().map { (it as JsonPrimitive).content }
+                val wanted = there.filter { it.first in keys }
+                val (changed, added) = wanted.filter { held[it.first].let { now -> now == null || now.first != it.second || now.second.text != it.third } }.partition { it.first in held }
+                for ((key, line, text) in changed + added) held[key] = line to MemoryText(text, "just now", me.handle, (++written).toString(), line)
+                buildJsonObject { for ((name, those) in listOf("added" to added, "updated" to changed, "unchanged" to wanted - changed.toSet() - added.toSet())) put(name, buildJsonArray { for (one in those) add(JsonPrimitive(one.first)) }) }
+            }
+            else -> throw ServeRefused("No $path.", 404)
+        }
+    }
     override suspend fun mayRaise(): Boolean = mayRaiseLimit { path, body -> askServer(path, body) }
 
     override fun settings(): List<SettingsPage> = listOf(
@@ -543,6 +570,12 @@ class SampleCompany : Company {
                     tokens.update { it + Row("t${it.size + 1}", label, listOf("May " + (if (made["scope"] == "read") "read" else "read and write") + " in every company you can open", "Starts hc_pat_sample…", "Never used")) }
                     "hc_pat_sample_0000000000000000"
                 }, empty = "You have no tokens."))))
+        },
+        SettingsPage("projects", "Company", "Projects", "What the company is building and who leads each.") {
+            listOf(Section(fields = listOf(Field.Table("Projects", PROJECTS.map { Row(it.first, it.second) }, page = { row ->
+                val claude = ClaudeMemories("P:" + row.id, row.title, { buildJsonArray { add(buildJsonObject { put("name", "anthropic"); put("provider", "claude") }) } }, { path, body -> askClaude(path, body) })
+                SettingsPage("project:" + row.id, "Company", row.title, "A project: what it is called, who leads it and where it stands.") { listOfNotNull(claude.section()) }
+            }))))
         },
         pairs.page,
         updates.page,

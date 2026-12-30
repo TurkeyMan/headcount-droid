@@ -86,12 +86,14 @@ internal suspend fun linkRepository(client: ServeClient, company: String?, slug:
 
 internal fun companyPages(client: ServeClient, company: String?, companyName: String, admin: Boolean, ago: (String) -> String, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): List<SettingsPage> {
 
-    fun projectPage(slug: String, name: String): SettingsPage = SettingsPage("project:$slug", "Company", name, "A project: what it is called, who leads it and where it stands.") {
+    /** [claude] holds what was chosen of Claude Code's memories while the page is open. */
+    fun projectShown(slug: String, name: String, claude: ClaudeMemories): SettingsPage = SettingsPage("project:$slug", "Company", name, "A project: what it is called, who leads it and where it stands.") {
         val project = client.read(company, "projects").list("projects").firstOrNull { it.text("slug") == slug } ?: throw ServeRefused("That project is no longer listed.", 404)
         // The reminder and the repositories are a manager's to read; without them the page still shows the project.
         val policy = try { client.read(company, "pr-policy?project=$slug") as? JsonObject } catch (_: ServeRefused) { null }
         val forge = try { client.read(company, "project/$slug/forge") as? JsonObject } catch (_: ServeRefused) { null }
-        val people = (client.read(company, "state") as? JsonObject).list("staff").filter { it.text("status") != "retired" }.map { it.text("handle") to it.text("display").ifEmpty { it.text("name") } }
+        val state = client.read(company, "state") as? JsonObject
+        val people = state.list("staff").filter { it.text("status") != "retired" }.map { it.text("handle") to it.text("display").ifEmpty { it.text("name") } }
         val lead = project.text("lead").removePrefix("@")
         buildList {
             add(Section(fields = listOf(Field.Form("About it", listOf(
@@ -135,8 +137,11 @@ internal fun companyPages(client: ServeClient, company: String?, companyName: St
                         null
                     })))
             }
+            // What Claude Code remembers is brought in by whoever may bring one of its sessions in.
+            if (state?.flag("can_import_session") == true) claude.section()?.let { add(it) }
         }
     }
+    fun projectPage(slug: String, name: String): SettingsPage = projectShown(slug, name, ClaudeMemories("P:$slug", name, { path -> client.read(company, path) }, { path, body -> client.post(company, path, body) }))
 
     /**
      * [confirmed] holds the account as it was read after a refused check, where that reading told how the check went.
