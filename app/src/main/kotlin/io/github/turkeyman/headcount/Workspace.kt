@@ -28,8 +28,9 @@ enum class Mode(val title: String, val icon: String) {
  * a short row of tabs (the dock) that is always one tap away: several conversations stay in hand, each with its
  * draft, and the navigator chooses what joins them. `showing` is null while the navigator itself is on screen.
  *
- * Back retraces: from a view to the one it was opened from, and at last to the navigator. It never closes a view
- * and never discards a draft; only the close button does that.
+ * Back retraces: from a view to the one it was opened from, and at last to the navigator. It never closes a view.
+ * Closing one leaves what was typed in it and not sent, as the web client does: it is there when the view is opened
+ * again, until it is sent or emptied.
  */
 class Workspace(open: List<Address> = emptyList(), showing: Address? = null, trail: List<Address?> = emptyList(), mode: Mode = Mode.Attention, private val unsent: Unsent = Unsent()) {
     var mode by mutableStateOf(mode)
@@ -137,11 +138,10 @@ class Workspace(open: List<Address> = emptyList(), showing: Address? = null, tra
 
     fun close(address: Address) {
         open = open - address
-        drafts.remove(address.key)
         if (showing == address) { showing = null; back() }
     }
 
-    fun closeAll() { open = emptyList(); showing = null; trail = emptyList(); drafts.clear() }
+    fun closeAll() { open = emptyList(); showing = null; trail = emptyList() }
 
     companion object {
         private const val MAX_TRAIL = 32
