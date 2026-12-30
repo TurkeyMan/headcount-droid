@@ -11,6 +11,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.draw.rotate
+import io.github.turkeyman.headcount.core.PicturesGone
 import io.github.turkeyman.headcount.core.Unsent
 import io.github.turkeyman.headcount.core.model.TicketLink
 import io.github.turkeyman.headcount.core.model.Picture
@@ -138,7 +139,9 @@ import io.github.turkeyman.headcount.ui.Shape
 import io.github.turkeyman.headcount.ui.T
 import io.github.turkeyman.headcount.ui.statusTone
 import io.github.turkeyman.headcount.ui.tap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** The view at [address], under its bar: back, what it is, the open views, close. */
 @Composable
@@ -247,8 +250,23 @@ private fun Talking(company: Company, now: Snapshot, address: Address, person: P
     // What has been sent and not yet read back from the company stands in the chat at once, marked as on its way.
     // Each is kept with the newest post there was when it was sent: it has arrived once a post of the reader's own follows that.
     var sending by remember(address) { mutableStateOf(emptyList<Pair<Message, Long>>()) }
-    var pictures by remember(address) { mutableStateOf(emptyList<Picked>()) }
     var refusedPost by remember(address) { mutableStateOf<String?>(null) }
+    // The pictures waiting to be sent are kept with the unsent text. Those of them read so far are held here, to show:
+    // one chosen now is read already, and one that waited from before is read as the chat is shown. Sending takes all
+    // that wait, read or not.
+    val waiting = workspace.pictures[address.key].orEmpty()
+    var read by remember(address) { mutableStateOf(emptyList<Picked>()) }
+    val pictures = waiting.mapNotNull { one -> read.firstOrNull { it.waiting == one } }
+    LaunchedEffect(address, waiting) {
+        val have = read.associateBy { it.waiting }
+        val now = waiting.map { one -> one to (have[one] ?: withContext(Dispatchers.IO) { workspace.picture(one)?.let { picked(one, it) } }) }
+        read = now.mapNotNull { it.second }
+        // One whose data is gone cannot be sent. It is said to be gone, and no longer waits.
+        if (now.any { it.second == null }) {
+            workspace.pictured(address.key, workspace.pictures[address.key].orEmpty() - now.filter { it.second == null }.map { it.first }.toSet())
+            refusedPost = "A picture that waited here could not be read. Add it again."
+        }
+    }
     // Posts read from further back, to show one a link named; they stand before the latest with a line between.
     var back by remember(address) { mutableStateOf(emptyList<Message>()) }
     var pointed by rememberSaveable(address.key) { mutableStateOf<String?>(null) }
@@ -403,26 +421,34 @@ private fun Talking(company: Company, now: Snapshot, address: Address, person: P
                 }
                 refusedPost?.let { Box(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) { Callout(Tone.Failed) { T(it, lines = 4) } } }
                 // Pictures chosen wait in a tray until sent. Another company is sent words only.
-                val pick = rememberPicturePicker(Picture.MOST - pictures.size) { picked, why -> pictures = (pictures + picked).take(Picture.MOST); refusedPost = why }
-                PictureTray(pictures) { pictures = pictures - it }
+                val pick = rememberPicturePicker(Picture.MOST - waiting.size, workspace::shelve) { picked, why ->
+                    read = read + picked
+                    workspace.pictured(address.key, workspace.pictures[address.key].orEmpty() + picked.map { it.waiting })
+                    refusedPost = why
+                }
+                PictureTray(pictures) { workspace.pictured(address.key, workspace.pictures[address.key].orEmpty() - it.waiting) }
                 stopNote?.let { T(it, Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, c.ink2, lines = 3) }
                 workspace.doubts[address.key]?.let { Box(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) { Callout(Tone.Waiting) { T(it, lines = 4) } } }
                 Composer(off = retiredNote ?: talk.shut, draft = workspace.drafts[address.key].orEmpty(), onDraft = { workspace.typed(address.key, it) }, hint = "Message " + (person?.name ?: if (talk.peer) "their company" else "the group"),
-                    onAttach = pick.takeIf { !talk.peer && pictures.size < Picture.MOST }, withPictures = pictures.isNotEmpty(), onStop = onStop, stopping = stopping) { text ->
+                    onAttach = pick.takeIf { !talk.peer && waiting.size < Picture.MOST }, withPictures = waiting.isNotEmpty(), onStop = onStop, stopping = stopping) { text ->
+                    // More may wait than one message takes, where one came back to others chosen since.
+                    if (waiting.size > Picture.MOST) { refusedPost = "Only ${Picture.MOST} pictures go with one message. Take some out."; return@Composer }
                     // The message stands in the chat at once and the field clears. If the company refuses it, it is taken
-                    // out and the words and pictures go back to be sent again.
-                    val going = pictures
-                    val sent = Message(-System.nanoTime(), company.me.handle, "", (listOf(text).filter { it.isNotEmpty() } + going.map { "(picture: ${it.picture.name})" }).joinToString("\n\n")) to (latest.lastOrNull()?.id ?: 0L)
-                    // Pictures are not kept on the device, so text that comes back after the app went says they are to be added again.
-                    val doubt = "This may not have been sent. Check the chat before sending it again." + if (going.isEmpty()) "" else " Its pictures were not kept; add them again."
-                    refusedPost = null; pointed = null; pictures = emptyList()
+                    // out and the words and pictures go back to be sent again. Every picture that waits goes with it, those
+                    // not yet shown too: they are read as it is sent, and where one cannot be, nothing is sent.
+                    val shown = read
+                    val sent = Message(-System.nanoTime(), company.me.handle, "", (listOf(text).filter { it.isNotEmpty() } + waiting.map { "(picture: ${it.name})" }).joinToString("\n\n")) to (latest.lastOrNull()?.id ?: 0L)
+                    val doubt = "This may not have been sent. Check the chat before sending it again."
+                    refusedPost = null; pointed = null
                     sending = sending + sent
                     scope.launch {
-                        try { workspace.send(address.key, text, doubt) { company.post(address, text, going.map { it.picture }) } }
+                        try {
+                            workspace.post(address.key, text, doubt, { one -> shown.firstOrNull { it.waiting == one }?.picture ?: withContext(Dispatchers.IO) { workspace.picture(one) } }) { company.post(address, text, it) }
+                        }
                         catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: PicturesGone) { sending = sending - sent; refusedPost = "Not sent. " + e.message }
                         catch (e: Exception) {
                             sending = sending - sent
-                            if (pictures.isEmpty()) pictures = going
                             refusedPost = (if (Unsent.refused(e)) "Not sent: " else "No word of whether it was sent: ") + (e.message ?: "no answer")
                         }
                     }

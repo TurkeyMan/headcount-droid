@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import io.github.turkeyman.headcount.core.Company
+import io.github.turkeyman.headcount.core.FolderShelf
 import io.github.turkeyman.headcount.core.Unsent
 import io.github.turkeyman.headcount.core.sample.SampleCompany
 import io.github.turkeyman.headcount.core.serve.CompanyEntry
@@ -29,6 +30,8 @@ import io.github.turkeyman.headcount.core.serve.SignInFailed
 import io.github.turkeyman.headcount.core.serve.SignInRequired
 import io.github.turkeyman.headcount.connect.KeystoreCredentialStore
 import okhttp3.OkHttpClient
+import java.io.File
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
@@ -56,12 +59,17 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private var live: CoroutineScope? = null
 
     var company by mutableStateOf<Company?>(null); private set
-    /** What the reader typed and did not send in the company that is open, kept on this device. The sample company has its own, so that this can be tried there. */
+    /**
+     * What the reader typed and did not send in the company that is open, kept on this device. The sample company has its
+     * own, so that this can be tried there. Pictures waiting to go with it are too large for the preferences: their data
+     * is kept as files, in a folder for each place the text is kept apart for.
+     */
     var unsent: Unsent = Unsent(); private set
+    private val shelves = File(application.filesDir, "unsent")
     private fun unsentAt(key: String) = Unsent(object : Notebook {
         override fun read() = preferences.getString(key, null)
         override fun write(text: String) { preferences.edit().putString(key, text).apply() }
-    })
+    }, FolderShelf(File(shelves, URLEncoder.encode(key, "UTF-8"))))
     var serve by mutableStateOf<Serve>(Serve.None); private set
     var busy by mutableStateOf(false); private set
     /** Why the last thing asked for did not happen, in words for the person. */

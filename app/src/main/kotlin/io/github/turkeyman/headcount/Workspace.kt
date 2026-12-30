@@ -8,7 +8,9 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import io.github.turkeyman.headcount.core.HireForm
 import io.github.turkeyman.headcount.core.Unsent
+import io.github.turkeyman.headcount.core.Waiting
 import io.github.turkeyman.headcount.core.model.Address
+import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.core.settings.Field
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -43,14 +45,26 @@ class Workspace(open: List<Address> = emptyList(), showing: Address? = null, tra
     val drafts = mutableStateMapOf<String, String>().apply { putAll(unsent.drafts) }
     /** The warning that stands with unsent text that may have been sent as the app went, by what it was typed for. */
     val doubts = mutableStateMapOf<String, String>().apply { putAll(unsent.doubts) }
+    /** The pictures waiting to be sent, by the chat they were chosen for; [unsent] keeps them as it keeps the text. */
+    val pictures = mutableStateMapOf<String, List<Waiting>>().apply { putAll(unsent.pictures) }
     /** Shows what [unsent] now holds for [key]. */
     private fun shown(key: String) {
         unsent.drafts[key].let { if (it == null) drafts.remove(key) else drafts[key] = it }
+        unsent.pictures[key].let { if (it == null) pictures.remove(key) else pictures[key] = it }
         unsent.doubts[key].let { if (it == null) doubts.remove(key) else doubts[key] = it }
     }
 
     /** [text] is what is now typed for [key]. */
     fun typed(key: String, text: String) { unsent.typed(key, text); shown(key) }
+
+    /** [waiting] are the pictures that now wait for [key]. */
+    fun pictured(key: String, waiting: List<Waiting>) { unsent.pictured(key, waiting); shown(key) }
+
+    /** Keeps the data of [picture], to wait once [pictured] says for what. It is large: not for the main thread, as [picture] is not. */
+    fun shelve(picture: Picture): Waiting = unsent.shelve(picture)
+
+    /** The picture [of] stands for, or null where its data is gone. */
+    fun picture(of: Waiting): Picture? = unsent.picture(of)
 
     /**
      * Sends what was typed for [key] by [act], as [Unsent.send] does: refused, [text] is typed again; with no word of
@@ -58,6 +72,13 @@ class Workspace(open: List<Address> = emptyList(), showing: Address? = null, tra
      */
     suspend fun <T> send(key: String, text: String, says: String, whole: Boolean = false, act: suspend () -> T): T =
         try { unsent.send(key, text, says, whole) { shown(key); act() } } finally { shown(key) }
+
+    /**
+     * Sends what was typed for [key] with every picture that waits for it, as [Unsent.post] does: [read] gives the data
+     * of each, and [act] is given them all, or nothing is sent. The pictures wait again where the text comes back.
+     */
+    suspend fun <T> post(key: String, text: String, says: String, read: suspend (Waiting) -> Picture?, act: suspend (List<Picture>) -> T): T =
+        try { unsent.post(key, text, says, { shown(key); read(it) }) { shown(key); act(it) } } finally { shown(key) }
 
     /** Which face of a view was last chosen, by address: an agent's chat, session or context. Kept while the app is open. */
     val faces = mutableStateMapOf<String, String>()
