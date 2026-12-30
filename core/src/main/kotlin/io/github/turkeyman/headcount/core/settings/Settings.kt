@@ -23,15 +23,28 @@ class News(val every: Long, val says: StateFlow<String?>, val look: suspend () -
 data class Section(val title: String = "", val about: String = "", val fields: List<Field>)
 
 sealed interface Field {
-    /** Something to read: what it is and what it stands at, with where that comes from in [note]. */
-    data class Info(val label: String, val value: String, val note: String = "") : Field
+    /**
+     * Something to read: what it is and what it stands at, with where that comes from in [note]. One to [copy] is a
+     * text to hand to someone, shown in full with a way to copy it; where it is [secret] too, whoever holds it can
+     * act by it, so it is kept from what the phone shows of what was copied.
+     */
+    data class Info(val label: String, val value: String, val note: String = "", val copy: Boolean = false, val secret: Boolean = false) : Field
 
     /**
      * A list of things of one kind. Each [RowAction] is offered for every row, and [add] makes a new one; [more] are
      * other ways to add one. Where a thing has settings of its own, [page] gives the page for it, opened from its row.
      */
     class Table(val label: String, val rows: List<Row>, val actions: List<RowAction> = emptyList(), val add: Form? = null, val empty: String = "None.",
-        val page: ((Row) -> SettingsPage)? = null, val more: List<Form> = emptyList()) : Field
+        val page: ((Row) -> SettingsPage)? = null, val more: List<Form> = emptyList()) : Field {
+        /** What can be done to [row], as not everything is for every row. */
+        fun can(row: Row): List<RowAction> = actions.filter { it.only(row) }
+
+        /**
+         * The action called [label] where it can be done to [row] as the table now stands, or null. A question that was
+         * open while the table was read again is asked on only where this still gives its action.
+         */
+        fun asked(row: Row, label: String?): RowAction? = can(row).firstOrNull { it.label == label }
+    }
 
     /**
      * Something to do at once, said by [label]; [help] says what it does. One with [confirm] asks first, in those words.
@@ -69,8 +82,14 @@ class Fold(val title: String, val inputs: List<Input>)
 /** One thing in a table: its name, and what else there is to know of it, a fact to a line. */
 data class Row(val id: String, val title: String, val lines: List<String> = emptyList())
 
-/** Something to do to a row. One with [confirm] asks first, in those words. */
-class RowAction(val label: String, val danger: Boolean = false, val confirm: String? = null, val run: suspend (Row) -> Unit)
+/**
+ * Something to do to a row. One with [confirm] asks first, in those words; where the question names the row, [asks]
+ * gives it for that row. One that is not for every row says in [only] which it is offered for.
+ */
+class RowAction(val label: String, val danger: Boolean = false, val confirm: String? = null, val only: (Row) -> Boolean = { true }, val asks: ((Row) -> String)? = null, val run: suspend (Row) -> Unit) {
+    /** What is asked before this is done to [row], or null where it is done at once. */
+    fun question(row: Row): String? = asks?.invoke(row) ?: confirm
+}
 
 sealed interface Input {
     val key: String

@@ -101,6 +101,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
+import io.github.turkeyman.headcount.core.serve.Pairs
 import io.github.turkeyman.headcount.core.serve.ServerSettings
 import io.github.turkeyman.headcount.core.serve.handleFromName
 import io.github.turkeyman.headcount.core.serve.ServeRefused
@@ -476,6 +477,48 @@ class SampleCompany : Company {
         }
     }
     private val updates = ServerUpdates({ path, body -> askUpdates(path, body) })
+
+    // Other companies, as a server that pairs them tells of them: one on another server in use, one next door that
+    // chats and is not paired, and an older chat that cannot be tied to a company.
+    private val ownServer = "5de8d453-e25d-4862-97b4-84ab461c1441"
+    private val farServer = "ddba403a-1c24-4324-8303-58633f8a97f7"
+    private fun peerOf(server: String, company: String, id: String, title: String) = buildJsonObject { put("server", server); put("company", company); put("id", id); put("title", title) }
+    private fun pairOf(pair: String, name: String, state: String, peer: JsonObject, local: Boolean, code: String? = null) =
+        buildJsonObject { put("pair", pair); put("name", name); put("state", state); put("peer", peer); put("local", local); code?.let { put("code", it) } }
+    private fun writtenTo(name: String, server: String?, company: String?, paired: Boolean, chats: Int, waiting: Int, since: String?, certain: Boolean) =
+        buildJsonObject { put("name", name); put("server", server); put("company", company); put("paired", paired); put("chats", chats); put("waiting", waiting); put("since", since); put("certain", certain) }
+    private var paired = listOf(pairOf("p-1", "linux", "active", peerOf(farServer, "9f7c7747-4a46-4517-abd7-0bf4b88e3f6a", "headcount", "Headcount"), local = false))
+    private var invited = 1
+    private var waits = mapOf("openwatt" to 2, "studio" to 1)
+    private fun readPairs(): JsonElement = buildJsonObject {
+        put("server", ownServer); put("company", "b33e71a1-892b-43dd-b6fe-42da4f2f36db")
+        put("pairs", buildJsonArray { for (one in paired) add(one) })
+        put("chats", buildJsonArray {
+            add(writtenTo("linux", farServer, "9f7c7747-4a46-4517-abd7-0bf4b88e3f6a", paired.any { (it["pair"] as JsonPrimitive).content == "p-1" }, 6, 0, null, true))
+            add(writtenTo("openwatt", ownServer, "0c1d2e3f-aaaa-4bbb-8ccc-123456789abc", false, 3, waits["openwatt"] ?: 0, "2026-12-28T10:00:00.000Z", true))
+            add(writtenTo("studio", null, null, false, 1, waits["studio"] ?: 0, "2026-12-02T10:00:00.000Z", false))
+        })
+    }
+    private fun askPairs(path: String, body: JsonObject): JsonElement {
+        fun given(key: String) = (body[key] as? JsonPrimitive)?.content
+        val design = peerOf(farServer, "77777777-4a46-4517-abd7-0bf4b88e3f6a", "design", "Design studio")
+        when (path) {
+            "pairs/invite" -> {
+                val pair = "p-" + ++invited
+                val server = given("server") ?: ownServer
+                paired = paired + pairOf(pair, given("name") ?: "theirs", "invited", peerOf(server, given("company").orEmpty(), "", ""), local = server == ownServer)
+                return buildJsonObject { put("pair", pair); put("invitation", "hc_pair_sample-of-an-invitation-that-is-handed-to-the-other-manager"); put("until", java.time.Instant.now().plusSeconds(900).toString()) }
+            }
+            "pairs/read" -> return buildJsonObject { put("invitation", buildJsonObject {
+                put("pair", "p-design"); put("from", design); put("address", "https://design.example"); put("until", java.time.Instant.now().plusSeconds(600).toString()); put("local", false) }) }
+            "pairs/accept" -> if (paired.none { (it["pair"] as JsonPrimitive).content == "p-design" }) paired = paired + pairOf("p-design", given("name") ?: "design", "unconfirmed", design, local = false, code = "ABCD-EFGH-JKLM")
+            "pairs/confirm" -> throw ServeRefused("That is not the code the other company's manager is shown.", 400)
+            "pairs/end" -> paired = paired.filter { (it["pair"] as JsonPrimitive).content != given("pair") }
+            "pairs/drop" -> waits = waits - given("name").orEmpty()
+        }
+        return JsonObject(emptyMap())
+    }
+    private val pairs = Pairs({ readPairs() }, { path, body -> askPairs(path, body) }, "northwind")
     override suspend fun mayRaise(): Boolean = mayRaiseLimit { path, body -> askServer(path, body) }
 
     override fun settings(): List<SettingsPage> = listOf(
@@ -501,6 +544,7 @@ class SampleCompany : Company {
                     "hc_pat_sample_0000000000000000"
                 }, empty = "You have no tokens."))))
         },
+        pairs.page,
         updates.page,
         running.page,
     )

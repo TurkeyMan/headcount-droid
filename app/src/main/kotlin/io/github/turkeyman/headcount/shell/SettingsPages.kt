@@ -175,8 +175,28 @@ private fun InfoField(field: Field.Info) {
     val c = Hc.colors
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         T(field.label, style = Hc.type.small, color = c.ink3)
-        T(field.value.ifEmpty { "Not set" }, lines = 8)
+        if (field.copy) Handed(field) else T(field.value.ifEmpty { "Not set" }, lines = 8)
         if (field.note.isNotEmpty()) T(field.note, style = Hc.type.tiny, color = c.ink3, lines = 3)
+    }
+}
+
+/**
+ * A text to hand to someone: all of it, to be selected, and a button that copies it. One that is secret is marked so
+ * for the phone, which then does not show it where what was copied is shown.
+ */
+@Composable
+private fun Handed(field: Field.Info) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var copied by remember(field.value) { mutableStateOf(false) }
+    LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
+    // A secret is copied by the button alone, which marks it: text selected and copied by hand would not be marked.
+    if (field.secret) T(field.value, Modifier.padding(vertical = 4.dp), Hc.type.mono, lines = 12)
+    else SelectionContainer { T(field.value, Modifier.padding(vertical = 4.dp), Hc.type.mono, lines = 12) }
+    Button(if (copied) "Copied" else "Copy", Modifier.fillMaxWidth()) {
+        val clip = android.content.ClipData.newPlainText(field.label, field.value)
+        if (field.secret) clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
+        copied = true
     }
 }
 
@@ -227,7 +247,7 @@ private fun TableField(table: Field.Table, keeping: Keeping, locked: Boolean, on
     val scope = rememberCoroutineScope()
     // The row whose actions are open, and the action of it that is asking first.
     var open by remember { mutableStateOf<String?>(null) }
-    var asking by remember { mutableStateOf<RowAction?>(null) }
+    var asking by remember { mutableStateOf<String?>(null) }
     val doing = remember { Doing() }
     fun run(action: RowAction, row: Entry) {
         doing.busy = true; doing.refused = null
@@ -249,33 +269,38 @@ private fun TableField(table: Field.Table, keeping: Keeping, locked: Boolean, on
         if (table.rows.isEmpty()) T(table.empty, color = c.ink3, lines = 3)
         for (row in table.rows) {
             val isOpen = open == row.id
+            // What can be done to this row, as not everything is for every row.
+            val can = table.can(row)
             Column(Modifier.fillMaxWidth().background(c.raised, Shape).border(Dim.line, if (isOpen) c.lineStrong else c.line, Shape)) {
                 // A thing with a page of its own opens it on a tap where nothing else can be done to it; else "Open" stands first among what can be done.
                 val own = table.page
                 Row(Modifier.fillMaxWidth().heightIn(min = Dim.row).then(
-                    if (table.actions.isEmpty()) (if (own == null) Modifier else Modifier.tap(label = "Open") { onOpen(own(row)) })
+                    if (can.isEmpty()) (if (own == null) Modifier else Modifier.tap(label = "Open") { onOpen(own(row)) })
                     else Modifier.tap(label = if (isOpen) "Hide what can be done" else "Show what can be done") { open = if (isOpen) null else row.id; asking = null; doing.refused = null }
                 ).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         T(row.title, style = Hc.type.strong, lines = 3)
                         for (line in row.lines) T(line, style = Hc.type.small, color = c.ink2, lines = 3)
                     }
-                    if (table.actions.isNotEmpty() || own != null) Icon(if (isOpen) "down" else "forward", c.ink3, size = 18.dp)
+                    if (can.isNotEmpty() || own != null) Icon(if (isOpen) "down" else "forward", c.ink3, size = 18.dp)
                 }
                 if (isOpen) Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Line()
-                    val ask = asking
+                    // The question is of the row as it now stands. One whose action is no longer for the row, after the page was read again, is put away.
+                    val ask = table.asked(row, asking)
+                    if (asking != null && ask == null) androidx.compose.runtime.SideEffect { asking = null }
                     doing.refused?.let { Callout(Tone.Failed) { T(it, lines = 6) } }
-                    if (ask?.confirm != null) {
-                        T(ask.confirm!!, lines = 4)
+                    val question = ask?.question(row)
+                    if (ask != null && question != null) {
+                        T(question, lines = 6)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button("Cancel", Modifier.weight(1f), enabled = !doing.busy) { asking = null; doing.refused = null }
                             Button(if (doing.busy) "Working…" else ask.label, Modifier.weight(1f), primary = true, enabled = !doing.busy && !locked) { run(ask, row) }
                         }
                     } else {
                         if (own != null) Button("Open", Modifier.fillMaxWidth()) { onOpen(own(row)) }
-                        for (action in table.actions) Button(if (doing.busy) "Working…" else action.label, Modifier.fillMaxWidth(), enabled = !doing.busy && !locked) {
-                            if (action.confirm != null) asking = action else run(action, row)
+                        for (action in can) Button(if (doing.busy) "Working…" else action.label, Modifier.fillMaxWidth(), enabled = !doing.busy && !locked) {
+                            if (action.question(row) != null) asking = action.label else run(action, row)
                         }
                     }
                 }
