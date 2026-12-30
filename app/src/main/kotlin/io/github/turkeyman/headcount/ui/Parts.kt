@@ -80,18 +80,21 @@ import io.github.turkeyman.headcount.theme.Stripes
 
 val Shape = RoundedCornerShape(Dim.radius)
 
-/** Text. One line unless [lines] says more; what does not fit ends in an ellipsis. */
+/**
+ * Text. One line unless [lines] says more; what does not fit ends in an ellipsis. A view that counts what it finds
+ * gives the words looked for as [find], and as [gone] which match here is the one gone to, if one is.
+ */
 @Composable
-fun T(text: String, modifier: Modifier = Modifier, style: TextStyle = Hc.type.body, color: Color = Hc.colors.ink, lines: Int = 1) {
+fun T(text: String, modifier: Modifier = Modifier, style: TextStyle = Hc.type.body, color: Color = Hc.colors.ink, lines: Int = 1, find: String? = null, gone: Int = -1) {
     // Words being looked for in the view are marked here as in any other text.
-    val sought = LocalFind.current?.query.orEmpty()
+    val sought = find ?: LocalFind.current?.query.orEmpty()
     if (sought.isBlank() || !text.contains(sought, ignoreCase = true)) BasicText(text, modifier, style.copy(color = color), maxLines = lines, overflow = TextOverflow.Ellipsis)
-    else BasicText(marked(AnnotatedString(text), sought, SpanStyle(background = Hc.colors.waiting.copy(alpha = 0.45f))), modifier, style.copy(color = color), maxLines = lines, overflow = TextOverflow.Ellipsis)
+    else Sought(Shown(marked(AnnotatedString(text), sought, SpanStyle(background = Hc.colors.waiting.copy(alpha = 0.45f)), gone, SpanStyle(background = Hc.colors.accent.copy(alpha = 0.55f))), placeOf(text, sought, gone)), modifier, style.copy(color = color), lines = lines)
 }
 
-/** Text of any length in which every reference (T-1, @handle, C-1, D-1, kb:slug, #1) opens what it names. */
+/** Text of any length in which every reference (T-1, @handle, C-1, D-1, kb:slug, #1) opens what it names. [find] and [gone] are as for [T]. */
 @Composable
-fun RefText(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modifier, style: TextStyle = Hc.type.body, color: Color = Hc.colors.ink) {
+fun RefText(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modifier, style: TextStyle = Hc.type.body, color: Color = Hc.colors.ink, find: String? = null, gone: Int = -1) {
     val link = TextLinkStyles(SpanStyle(color = Hc.colors.accent, fontWeight = FontWeight.SemiBold))
     val annotated = remember(text, link) {
         buildAnnotatedString {
@@ -102,7 +105,8 @@ fun RefText(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modifi
             }
         }
     }
-    BasicText(marked(annotated, LocalFind.current?.query.orEmpty(), SpanStyle(background = Hc.colors.waiting.copy(alpha = 0.45f))), modifier, style.copy(color = color))
+    val sought = find ?: LocalFind.current?.query.orEmpty()
+    Sought(Shown(marked(annotated, sought, SpanStyle(background = Hc.colors.waiting.copy(alpha = 0.45f)), gone, SpanStyle(background = Hc.colors.accent.copy(alpha = 0.55f))), placeOf(annotated.text, sought, gone)), modifier, style.copy(color = color))
 }
 
 /** Makes something tappable, with a held press for the second action where there is one. */
