@@ -2,9 +2,13 @@ package io.github.turkeyman.headcount.core
 
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.Block
+import io.github.turkeyman.headcount.core.model.Match
 import io.github.turkeyman.headcount.core.model.Span
+import io.github.turkeyman.headcount.core.model.matches
+import io.github.turkeyman.headcount.core.model.occurrences
 import io.github.turkeyman.headcount.core.model.parseInline
 import io.github.turkeyman.headcount.core.model.parseMarkdown
+import io.github.turkeyman.headcount.core.model.stretches
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,5 +68,18 @@ class MarkdownTest {
         assertTrue(table.rows[1][1].single().bold)
         // A line with a bar and no divider under it is only text.
         assertTrue(parseMarkdown("a | b\nc").single() is Block.Paragraph)
+    }
+
+    @Test fun `words looked for are counted where they stand as drawn, match by match`() {
+        // Case is not minded, and one match ends before the next begins.
+        assertEquals(listOf(3, 2, 0, 0), listOf(occurrences("Tab, tab and TAB", "tab"), occurrences("aaaa", "aa"), occurrences("tab", ""), occurrences("tab", " ")))
+        // Each stretch is drawn by itself: a heading, a paragraph, an item without its bullet, a quote, code, and a table cell by cell, a short row filled out.
+        val text = "# Tabs\n\nUse **tabs**, not `tabs`.\n\n- one tab\n- [x] two\n\n> a tab\n\n```\ntab\ttab\n```\n\n| tab | b |\n|---|---|\n| c |\n\n[image A-1: tab.png]\n\n---"
+        assertEquals(listOf("Tabs", "Use tabs, not tabs.", "one tab", "two", "a tab", "tab\ttab", "tab", "b", "c", ""), stretches(parseMarkdown(text)))
+        // The words are looked for in what is drawn: the marks written around them, and the name of an image, are not searched.
+        assertEquals(listOf(8, 0, 0), listOf("tab", "**", "image").map { sought -> stretches(parseMarkdown(text)).sumOf { occurrences(it, sought) } })
+        // Every match of several texts, text by text: one with none has no place among them.
+        assertEquals(listOf(Match(0, 0), Match(0, 1), Match(2, 0)), matches(listOf("tab `tab`", "none", "A **tab**"), "tab"))
+        assertEquals(emptyList<Match>(), matches(listOf("tab"), " "))
     }
 }
