@@ -4,7 +4,16 @@ import io.github.turkeyman.headcount.core.model.Moved
 import io.github.turkeyman.headcount.core.model.RecordEntry
 import io.github.turkeyman.headcount.core.model.movedOf
 import kotlinx.serialization.json.Json
+import io.github.turkeyman.headcount.core.model.Arriving
+import io.github.turkeyman.headcount.core.model.Drawn
+import io.github.turkeyman.headcount.core.model.Found
 import io.github.turkeyman.headcount.core.model.SessionPart
+import io.github.turkeyman.headcount.core.model.SessionRecord
+import io.github.turkeyman.headcount.core.model.Step
+import io.github.turkeyman.headcount.core.model.Told
+import io.github.turkeyman.headcount.core.model.arrivingDrawn
+import io.github.turkeyman.headcount.core.model.drawn
+import io.github.turkeyman.headcount.core.model.foundIn
 import io.github.turkeyman.headcount.core.model.StepField
 import io.github.turkeyman.headcount.core.model.StepIs
 import io.github.turkeyman.headcount.core.model.ToldItem
@@ -238,5 +247,65 @@ These are automated notices from the harness, not a person speaking in this sess
             noticeOf("[Handover requested by @manu] Hand your work over to a fresh session of yourself on gpt-sol (codex). Note: Keep it short.\nWrite a brief for it."))
         assertEquals(ToldItem.Handover("cancelled", by = "@manu"), noticeOf("[Handover cancelled by @manu] Carry on."))
         assertEquals(ToldItem.Handover("given", from = "@ada", by = "@manu", text = "Take T-3."), noticeOf("[Handover to you from @ada, requested by @manu]\nTake T-3."))
+    }
+
+    @Test fun `words looked for in a session are found where they are drawn, behind the folds that hide them`() {
+        val steps = SessionPart.Steps("3", listOf(
+            Step("3", "Bash", "{}", "tab one\ntab two", StepIs.Shell("List", "ls tab")),
+            Step("4", "Read", "{}", "", StepIs.File("Read", listOf("a/tab.txt"))),
+            Step("5", "other", "tab in", null, StepIs.Tool("tool", "Other", "tab", null)),
+            Step("8", "ticket_note", "{}", "ok", StepIs.Headcount("tickets", "Note", "T-3", "tab", listOf(StepField("ticket", "T-3"), StepField("text", "a tab"))))))
+        val parts = listOf(
+            SessionPart.Said("1", "A **tab** and `tab`"),
+            SessionPart.Told("2", "typed tab", null),
+            steps,
+            SessionPart.Act(Step("6", "conv_post", "{}", "ok", StepIs.Said("C-5", "tab **tab**"))),
+            SessionPart.Act(Step("7", "status_update", "{}", "ok", StepIs.Status("T-3", "tab"))))
+        val rows = parts.map { "s/${it.n}" to it.drawn("s/") }
+        assertEquals(listOf(Drawn("said", "A **tab** and `tab`", markdown = true)), rows[0].second)
+        assertEquals(listOf(Drawn("typed", "typed tab", markdown = true)), rows[1].second)
+        fun folds(step: String) = listOf("steps:s/3", "step:s/$step")
+        assertEquals(listOf(
+            Drawn("3:in", "ls tab", folds("3")), Drawn("3:out", "tab one\ntab two", folds("3")),
+            Drawn("4:path:0", "a/tab.txt", folds("4")),
+            Drawn("5:in", "tab in", folds("5")),
+            Drawn("8:field:0", "T-3", folds("8")), Drawn("8:field:1", "a tab", folds("8")), Drawn("8:out", "ok", folds("8"))), rows[2].second)
+        assertEquals(listOf(Drawn("status", "tab  T-3")), rows[4].second)
+
+        // Each match is a place of its own, counted through its stretch; the marks of Markdown hold none.
+        val all = foundIn(rows, "TAB")
+        assertEquals(listOf("s/1" to "said", "s/1" to "said", "s/2" to "typed", "s/3" to "3:in", "s/3" to "3:out", "s/3" to "3:out", "s/3" to "4:path:0", "s/3" to "5:in", "s/3" to "8:field:1",
+            "s/6" to "sent", "s/6" to "sent", "s/7" to "status"), all.map { it.row to it.key })
+        assertEquals(listOf(0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0), all.map { it.nth })
+        assertEquals(Found("s/3", "3:out", 1, folds("3")), all[5])
+        assertEquals(emptyList<Found>(), foundIn(rows, "**"))
+        assertEquals(emptyList<Found>(), foundIn(rows, " "))
+        // What is cut short is not drawn, and so is not found.
+        val cut = SessionPart.Steps("1", listOf(Step("1", "Bash", "{}", "x".repeat(6000) + "tab", StepIs.Shell("", "ls"))))
+        assertEquals(emptyList<Found>(), foundIn(listOf("r" to cut.drawn("")), "tab"))
+    }
+
+    @Test fun `what an agent was told is found item by item, long words and notices behind their folds`() {
+        val long = "tab ".repeat(400)
+        val told = Told(listOf(
+            ToldItem.Heard("@a", "C-5", "7", "Forms", "short tab", before = listOf("@b: tab")),
+            ToldItem.Notice("tickets", "T-7 tab", "more tab"),
+            ToldItem.Typed("@manu", long),
+            ToldItem.Unread(listOf(UnreadChat("C-9", "Tab talk", 2))),
+            ToldItem.Handover("taken", from = "S-1", text = "brief tab", waiting = "waiting tab")), "raw tab")
+        val drawn = SessionPart.Told("2", "not drawn", told).drawn("s/")
+        // The notices stand together where the first of them came, with the whole as it was sent after them.
+        assertEquals(listOf(
+            Drawn("0:before:0", "@b: tab", listOf("before:s/2:0")), Drawn("0:heard", "short tab", markdown = true),
+            Drawn("1:notice", "T-7 tab", listOf("notices:s/2")), Drawn("1:more", "more tab", listOf("notices:s/2", "notice:s/2:1")),
+            Drawn("3:unread:0", "Tab talk", listOf("notices:s/2")), Drawn("raw", "raw tab", listOf("notices:s/2", "raw:s/2")),
+            Drawn("2:typed", long, listOf("typed:s/2:2"), true),
+            Drawn("4:handover", "brief tab", markdown = true), Drawn("4:waiting", "waiting tab", listOf("handover:s/2:4:waiting"), true)), drawn)
+        assertEquals(408, foundIn(listOf("s/2" to drawn), "tab").size)
+
+        // What has not reached the record: what was taken, then what waits, the rest of those behind one fold.
+        val session = SessionRecord("S-2", "working", 1, 0, 0, emptyList(), arriving = listOf(
+            Arriving("w1", ToldItem.Typed(null, "tab"), true), Arriving("t1", ToldItem.Notice("tickets", "tab", ""), false), Arriving("w2", ToldItem.Typed(null, "tab"), true)))
+        assertEquals(listOf(Drawn("t1:notice", "tab"), Drawn("w1:typed", "tab", markdown = true), Drawn("w2:typed", "tab", listOf("arriving:S-2/rest"), true)), session.arrivingDrawn(1))
     }
 }

@@ -3,7 +3,6 @@
 // heard and sent in each chat is marked as one thread, so several can be followed at once.
 package io.github.turkeyman.headcount.views
 
-import io.github.turkeyman.headcount.ui.LocalFind
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +44,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.turkeyman.headcount.core.Company
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.Arriving
+import io.github.turkeyman.headcount.core.model.Drawn
+import io.github.turkeyman.headcount.core.model.Found
 import io.github.turkeyman.headcount.core.model.SessionPart
 import io.github.turkeyman.headcount.core.model.SessionRecord
 import io.github.turkeyman.headcount.core.model.Step
@@ -52,6 +53,9 @@ import io.github.turkeyman.headcount.core.model.StepField
 import io.github.turkeyman.headcount.core.model.StepIs
 import io.github.turkeyman.headcount.core.model.ToldItem
 import io.github.turkeyman.headcount.core.model.Tone
+import io.github.turkeyman.headcount.core.model.arrivingDrawn
+import io.github.turkeyman.headcount.core.model.drawn
+import io.github.turkeyman.headcount.core.model.foundIn
 import io.github.turkeyman.headcount.theme.Dim
 import io.github.turkeyman.headcount.theme.Hc
 import io.github.turkeyman.headcount.ui.Icon
@@ -67,10 +71,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 private fun oneLine(text: String): String = text.trim().lineSequence().firstOrNull().orEmpty().let { if (it.length > 140) it.take(140) + "…" else it }
-private fun clipped(text: String, most: Int = 6000): String = if (text.length > most) text.take(most) + "\n… ${text.length - most} more characters" else text
 private fun plural(n: Int, one: String, many: String) = "$n ${if (n == 1) one else many}"
-/** Words longer than this are folded to their first line. */
-private const val LONG = 1500
 /** Each chat heard from or sent to keeps one of this many lanes, taken as it first appears, and one tone with it. */
 private const val LANES = 4
 /** How many of what waits for an agent stand in sight; an agent that is not running can have a great many. */
@@ -78,19 +79,30 @@ private const val WAITING_SHOWN = 5
 private val CHAT = Regex("^C-\\d+$")
 private val HANDLES = Regex("^[a-z0-9][a-z0-9_-]*(, [a-z0-9][a-z0-9_-]*)*$")
 
-/** What every part of the session is drawn with: what is unfolded, which thread is picked out, and where references go. */
+/**
+ * What every part of the session is drawn with: what is unfolded, which thread is picked out, and where references go.
+ * For the row being drawn it also holds the row's words, the words looked for in them, and the match gone to if it is
+ * in this row.
+ */
 private class Reading(val unfolded: List<String>, val fold: (String) -> Unit, val open: (Address) -> Unit, val lanes: Map<String, Int>, val held: String?, val hold: (String) -> Unit,
-    val forWhom: (String) -> String) {
+    val forWhom: (String) -> String, val sought: String, val said: Map<String, Drawn> = emptyMap(), val at: Found? = null) {
     fun isOpen(key: String) = key in unfolded
+    /** Which match of the stretch [key] is the one gone to, or -1. */
+    fun gone(key: String) = if (at?.key == key) at.nth else -1
+    /** This, for a row of these [words]. */
+    fun row(words: List<Drawn>, at: Found?) = Reading(unfolded, fold, open, lanes, held, hold, forWhom, sought, words.associateBy { it.key }, at)
 }
 
 /**
  * The session face of an agent's view. It follows the session in progress, or the latest; where the agent has run
  * more than once another is chosen from the line at the top, and the session before the earliest shown is put above
  * it on asking. What was unfolded stays unfolded as the session grows.
+ *
+ * Words are looked for with [find]. Only the words of the record are found, and each is told what to mark as it is
+ * counted; the view around this one marks nothing by itself, so the labels here, which are not counted, stay unmarked.
  */
 @Composable
-fun SessionFace(company: Company, handle: String, open: (Address) -> Unit, modifier: Modifier) {
+fun SessionFace(company: Company, handle: String, open: (Address) -> Unit, modifier: Modifier, find: io.github.turkeyman.headcount.ui.Find?) {
     val c = Hc.colors
     var chosen by rememberSaveable(handle) { mutableStateOf<String?>(null) }
     val loaded by remember(handle, chosen) { company.session(handle, chosen).collectAsLoaded() }.collectAsStateWithLifecycle(null)
@@ -123,11 +135,10 @@ fun SessionFace(company: Company, handle: String, open: (Address) -> Unit, modif
         heard
     }
     val reading = Reading(unfolded, { key -> unfolded = if (key in unfolded) unfolded - key else unfolded + key }, open, lanes, held, { key -> held = if (held == key) null else key },
-        { chat -> heardIn[chat].orEmpty().joinToString(", ") })
+        { chat -> heardIn[chat].orEmpty().joinToString(", ") }, find?.query.orEmpty())
 
-    // Looking for words: the parts that hold them, in order, each known by the key of its row. Going to one unfolds
-    // what holds the words, so a step folded away is found and shown.
-    val find = LocalFind.current
+    // Looking for words: every place they stand in the words of the record, in the order drawn, each in a row known by
+    // its key. Going to one unfolds what holds it, so words in a step folded away are found and shown.
     val rows = remember(all, older) {
         buildList {
             if (older != null) add("older")
@@ -142,21 +153,16 @@ fun SessionFace(company: Company, handle: String, open: (Address) -> Unit, modif
     }
     val hits = remember(all, find?.query) {
         val q = find?.query?.takeIf { it.isNotBlank() } ?: return@remember emptyList()
-        all.flatMap { one -> one.parts.filter { it.holds(q) }.map { one.id to it } }
+        foundIn(all.flatMap { one -> one.parts.map { "${one.id}/${it.n}" to it.drawn("${one.id}/") } + ("arriving:${one.id}" to one.arrivingDrawn(WAITING_SHOWN)) }, q)
     }
-    val foundPart = if (hits.isEmpty() || find == null) null else hits[Math.floorMod(find.at, hits.size)]
-    val foundKey = foundPart?.let { "${it.first}/${it.second.n}" }
+    val gone = if (hits.isEmpty() || find == null) null else hits[Math.floorMod(find.at, hits.size)]
+    val foundKey = gone?.row
     LaunchedEffect(find, hits.size) { find?.count = hits.size }
-    LaunchedEffect(foundKey, find?.at) {
-        val (id, part) = foundPart ?: return@LaunchedEffect
-        val q = find?.query.orEmpty()
-        val opened = when (part) {
-            is SessionPart.Steps -> listOf("steps:$id/${part.n}") + part.steps.filter { it.holds(q) }.map { "step:$id/${it.n}" }
-            is SessionPart.Told -> if (part.read == null) emptyList() else listOf("notices:$id/${part.n}")
-            else -> emptyList()
-        }
-        unfolded = (unfolded + opened).distinct()
-        rows.indexOf(foundKey).takeIf { it >= 0 }?.let { list.scrollToItem(it) }
+    LaunchedEffect(gone, find?.at) {
+        val to = gone ?: return@LaunchedEffect
+        unfolded = (unfolded + to.folds).distinct()
+        // A row out of sight is gone to; the text then brings the match itself into view, as it does in a row in sight.
+        rows.indexOf(to.row).takeIf { at -> at >= 0 && list.layoutInfo.visibleItemsInfo.none { it.index == at } }?.let { list.scrollToItem(it) }
     }
 
     // The newest is kept in view while the reader is at the end; one who has scrolled back is left where they are.
@@ -215,15 +221,20 @@ fun SessionFace(company: Company, handle: String, open: (Address) -> Unit, modif
                     }
                     val firstLive = one.parts.firstOrNull { it.live }?.n
                     items(one.parts, key = { "${one.id}/${it.n}" }) { part ->
-                        Column(Modifier.fillMaxWidth().then(if ("${one.id}/${part.n}" == foundKey) Modifier.border(2.dp, c.accent) else Modifier).padding(horizontal = Dim.pad, vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val row = "${one.id}/${part.n}"
+                        val words = remember(part, one.id) { part.drawn("${one.id}/") }
+                        Column(Modifier.fillMaxWidth().then(if (row == foundKey) Modifier.border(2.dp, c.accent) else Modifier).padding(horizontal = Dim.pad, vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (part.n == firstLive) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 T("This turn is under way.", style = Hc.type.small.copy(fontWeight = FontWeight.Bold), color = c.working)
                                 one.underWay?.takeIf { it > 0 }?.let { T("${plural(it, "earlier entry", "earlier entries")} of it not shown", style = Hc.type.small, color = c.ink3) }
                             }
-                            PartView(part, "${one.id}/", reading)
+                            PartView(part, "${one.id}/", reading.row(words, gone?.takeIf { it.row == row }))
                         }
                     }
-                    if (one.arriving.isNotEmpty()) item(key = "arriving:${one.id}") { ArrivingView(one, reading) }
+                    if (one.arriving.isNotEmpty()) item(key = "arriving:${one.id}") {
+                        val words = remember(one.arriving, one.id) { one.arrivingDrawn(WAITING_SHOWN) }
+                        ArrivingView(one, reading.row(words, gone?.takeIf { it.row == "arriving:${one.id}" }))
+                    }
                 }
             }
         }
@@ -231,16 +242,6 @@ fun SessionFace(company: Company, handle: String, open: (Address) -> Unit, modif
 }
 
 private const val END = 1_000_000
-
-/** Whether a step, or a part of the session, holds the words looked for, in what it was given or what came back. */
-private fun Step.holds(q: String): Boolean = input.contains(q, ignoreCase = true) || output?.contains(q, ignoreCase = true) == true || name.contains(q, ignoreCase = true)
-private fun SessionPart.holds(q: String): Boolean = when (this) {
-    is SessionPart.Said -> text.contains(q, ignoreCase = true)
-    is SessionPart.Told -> text.contains(q, ignoreCase = true)
-    is SessionPart.Act -> step.holds(q)
-    is SessionPart.Moved -> moved.says.contains(q, ignoreCase = true) || moved.detail?.contains(q, ignoreCase = true) == true
-    is SessionPart.Steps -> steps.any { it.holds(q) }
-}
 
 @Composable
 private fun RowScope.Facts(session: SessionRecord, open: (Address) -> Unit) {
@@ -260,18 +261,45 @@ private fun Folded(isOpen: Boolean, onFold: () -> Unit, content: @Composable Row
     }
 }
 
-/** Words that may be long: as written when short, behind their first line when not. */
+// The words of the record are drawn from the row's list, each by its key, and marked where the words looked for
+// stand in them. A stretch the list does not hold is not drawn.
+
+/** A stretch drawn as Markdown. */
 @Composable
-private fun Words(key: String, text: String, says: String?, r: Reading, most: Int = 20000) {
-    if (text.length <= LONG) { Markdown(text, r.open); return }
-    Folded(r.isOpen(key), { r.fold(key) }) { T(says ?: oneLine(text), Modifier.weight(1f), Hc.type.small, Hc.colors.ink2) }
-    if (r.isOpen(key)) Markdown(clipped(text, most), r.open)
+private fun Md(key: String, r: Reading) {
+    val words = r.said[key] ?: return
+    Markdown(words.text, r.open, gone = r.gone(key), find = r.sought)
+}
+
+/** A stretch drawn as written, with its references. */
+@Composable
+private fun Ref(key: String, r: Reading, modifier: Modifier = Modifier, style: androidx.compose.ui.text.TextStyle = Hc.type.body, color: Color = Hc.colors.ink) {
+    val words = r.said[key] ?: return
+    RefText(words.text, r.open, modifier, style, color, r.sought, r.gone(key))
+}
+
+/** A stretch drawn as written. It takes as many lines as it needs: the whole of it is counted, so none of it is cut short. */
+@Composable
+private fun Plain(key: String, r: Reading, modifier: Modifier = Modifier, style: androidx.compose.ui.text.TextStyle = Hc.type.body, color: Color = Hc.colors.ink) {
+    val words = r.said[key] ?: return
+    T(words.text, modifier, style, color, Int.MAX_VALUE, r.sought, r.gone(key))
+}
+
+/** Words that may be long: as written when short, behind their first line, or [says], under [fold] when not. */
+@Composable
+private fun Words(key: String, fold: String, says: String?, r: Reading) {
+    val words = r.said[key] ?: return
+    if (fold !in words.folds) { Md(key, r); return }
+    Folded(r.isOpen(fold), { r.fold(fold) }) { T(says ?: oneLine(words.text), Modifier.weight(1f), Hc.type.small, Hc.colors.ink2) }
+    if (r.isOpen(fold)) Md(key, r)
 }
 
 @Composable
-private fun Block(text: String, ground: Color = Hc.colors.panel, ink: Color = Hc.colors.ink) {
-    val sought = LocalFind.current?.query.orEmpty()
-    androidx.compose.foundation.text.BasicText(io.github.turkeyman.headcount.ui.marked(androidx.compose.ui.text.AnnotatedString(clipped(text)), sought, androidx.compose.ui.text.SpanStyle(background = Hc.colors.waiting.copy(alpha = 0.45f))),
+private fun Block(key: String, r: Reading, ground: Color = Hc.colors.panel, ink: Color = Hc.colors.ink) {
+    val words = r.said[key] ?: return
+    val marked = io.github.turkeyman.headcount.ui.marked(androidx.compose.ui.text.AnnotatedString(words.text), r.sought, androidx.compose.ui.text.SpanStyle(background = Hc.colors.waiting.copy(alpha = 0.45f)),
+        r.gone(key), androidx.compose.ui.text.SpanStyle(background = Hc.colors.accent.copy(alpha = 0.55f)))
+    io.github.turkeyman.headcount.ui.Sought(io.github.turkeyman.headcount.ui.Shown(marked, io.github.turkeyman.headcount.ui.placeOf(words.text, r.sought, r.gone(key))),
         Modifier.fillMaxWidth().background(ground, Shape).padding(8.dp), Hc.type.mono.copy(color = ink))
 }
 
@@ -299,13 +327,13 @@ private fun Threaded(thread: String, sent: Boolean, label: String, chip: String?
 }
 
 @Composable
-private fun HeardView(item: ToldItem.Heard, key: String, r: Reading) {
+private fun HeardView(item: ToldItem.Heard, id: String, key: String, r: Reading) {
     Threaded(item.chat, false, "← ${item.from} ${if (item.mention) "mentioned it in" else "in"} ${item.chat}:${item.post}", item.title.ifEmpty { "thread" }, item.urgent, r) {
         if (item.before.isNotEmpty()) {
             Folded(r.isOpen("before:$key"), { r.fold("before:$key") }) { T("${plural(item.before.size, "post", "posts")} before it", style = Hc.type.small, color = Hc.colors.ink2) }
-            if (r.isOpen("before:$key")) for (line in item.before) RefText(line, r.open, style = Hc.type.small, color = Hc.colors.ink2)
+            if (r.isOpen("before:$key")) for (i in item.before.indices) Ref("$id:before:$i", r, style = Hc.type.small, color = Hc.colors.ink2)
         }
-        Words("heard:$key", item.text, null, r)
+        Words("$id:heard", "heard:$key", null, r)
     }
 }
 
@@ -314,20 +342,20 @@ private fun HeardView(item: ToldItem.Heard, key: String, r: Reading) {
  * person's turn does wherever one talks to a model. Who typed it is named where that is known.
  */
 @Composable
-private fun TypedView(key: String, from: String?, text: String, r: Reading) {
+private fun TypedView(words: String, fold: String, from: String?, r: Reading) {
     val c = Hc.colors
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
         val shape = RoundedCornerShape(12.dp, 12.dp, 2.dp, 12.dp)
         Column(Modifier.fillMaxWidth(0.88f).background(c.raised, shape).border(Dim.line, c.line, shape).padding(horizontal = 12.dp, vertical = 6.dp)) {
             if (from != null) RefText(from, r.open, style = Hc.type.small, color = c.ink3)
-            Words(key, text, null, r)
+            Words(words, fold, null, r)
         }
     }
 }
 
 /** A handover is an act, not words said in the session: a row of its own kind, with the brief or note under it. */
 @Composable
-private fun HandoverView(item: ToldItem.Handover, key: String, r: Reading) {
+private fun HandoverView(item: ToldItem.Handover, id: String, key: String, r: Reading) {
     val c = Hc.colors
     val says = when (item.what) {
         "asked" -> "Handover asked by ${item.by}" + if (item.to.isNullOrEmpty()) "" else " to ${item.to}"
@@ -341,27 +369,27 @@ private fun HandoverView(item: ToldItem.Handover, key: String, r: Reading) {
             RefText(says, r.open, Modifier.weight(1f), Hc.type.small.copy(textDecoration = if (item.what == "cancelled") TextDecoration.LineThrough else null), c.ink2)
             if (item.urgent) Pill("urgent", Tone.Failed)
         }
-        if (item.text.isNotEmpty()) Words(key, item.text, if (item.what == "asked") "Their note" else "The brief", r)
+        if (item.text.isNotEmpty()) Words("$id:handover", key, if (item.what == "asked") "Their note" else "The brief", r)
         if (item.waiting.isNotEmpty()) {
             Folded(r.isOpen("$key:waiting"), { r.fold("$key:waiting") }) { T("What was waiting for it", style = Hc.type.small, color = c.ink2) }
-            if (r.isOpen("$key:waiting")) Markdown(clipped(item.waiting, 20000), r.open)
+            if (r.isOpen("$key:waiting")) Md("$id:waiting", r)
         }
     }
 }
 
 /** A notice that is not a post: its first line, and the rest behind it where there is more. */
 @Composable
-private fun NoticeRow(item: ToldItem.Notice, key: String, r: Reading) {
+private fun NoticeRow(item: ToldItem.Notice, id: String, key: String, r: Reading) {
     val c = Hc.colors
     val line: @Composable RowScope.() -> Unit = {
         Icon(item.about, c.ink2, size = 16.dp)
         if (item.urgent) Pill("urgent", Tone.Failed)
-        RefText(item.text, r.open, Modifier.weight(1f), Hc.type.small)
+        Ref("$id:notice", r, Modifier.weight(1f), Hc.type.small)
     }
     if (item.more.isEmpty()) Row(Modifier.fillMaxWidth().heightIn(min = 32.dp).padding(start = 22.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), content = line)
     else {
         Folded(r.isOpen(key), { r.fold(key) }, line)
-        if (r.isOpen(key)) RefText(clipped(item.more, 4000), r.open, Modifier.padding(start = 22.dp, bottom = 4.dp), Hc.type.small, c.ink2)
+        if (r.isOpen(key)) Ref("$id:more", r, Modifier.padding(start = 22.dp, bottom = 4.dp), Hc.type.small, c.ink2)
     }
 }
 
@@ -374,14 +402,14 @@ private fun ToldView(part: SessionPart.Told, prefix: String, r: Reading) {
     val c = Hc.colors
     val read = part.read
     val n = prefix + part.n
-    if (read == null) { TypedView("told:$n", null, part.text, r); return }
+    if (read == null) { TypedView("typed", "told:$n", null, r); return }
     val rows = read.items.withIndex().filter { it.value is ToldItem.Notice || it.value is ToldItem.Unread }
     val count = rows.sumOf { (it.value as? ToldItem.Unread)?.chats?.size ?: 1 }
     read.items.forEachIndexed { at, item ->
         when (item) {
-            is ToldItem.Handover -> HandoverView(item, "handover:$n:$at", r)
-            is ToldItem.Heard -> HeardView(item, "$n:$at", r)
-            is ToldItem.Typed -> TypedView("typed:$n:$at", item.from, item.text, r)
+            is ToldItem.Handover -> HandoverView(item, "$at", "handover:$n:$at", r)
+            is ToldItem.Heard -> HeardView(item, "$at", "$n:$at", r)
+            is ToldItem.Typed -> TypedView("$at:typed", "typed:$n:$at", item.from, r)
             else -> if (at == rows.first().index) Column(Modifier.fillMaxWidth().background(c.panel, Shape).padding(horizontal = 8.dp)) {
                 val key = "notices:$n"
                 Folded(r.isOpen(key), { r.fold(key) }) {
@@ -391,17 +419,22 @@ private fun ToldView(part: SessionPart.Told, prefix: String, r: Reading) {
                 }
                 if (r.isOpen(key)) {
                     for ((index, row) in rows) when (row) {
-                        is ToldItem.Notice -> NoticeRow(row, "notice:$n:$index", r)
-                        is ToldItem.Unread -> for (chat in row.chats) Row(Modifier.fillMaxWidth().heightIn(min = 32.dp).padding(start = 22.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon("chats", c.ink2, size = 16.dp)
-                            RefText(chat.chat, r.open, style = Hc.type.small)
-                            T(chat.title, Modifier.weight(1f), Hc.type.small)
-                            T("${chat.unread} unread", style = Hc.type.small, color = c.ink3)
-                        }
+                        is ToldItem.Notice -> NoticeRow(row, "$index", "notice:$n:$index", r)
+                        // The title stands on a line of its own, at the full width: all of it is counted, so all of it is shown.
+                        is ToldItem.Unread -> row.chats.forEachIndexed { i, chat -> Row(Modifier.fillMaxWidth().heightIn(min = 32.dp).padding(start = 22.dp, top = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon("chats", c.ink2, Modifier.padding(top = 2.dp), 16.dp)
+                            Column(Modifier.weight(1f)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    RefText(chat.chat, r.open, style = Hc.type.small)
+                                    T("${chat.unread} unread", style = Hc.type.small, color = c.ink3)
+                                }
+                                Plain("$index:unread:$i", r, style = Hc.type.small)
+                            }
+                        } }
                         else -> {}
                     }
                     Folded(r.isOpen("raw:$n"), { r.fold("raw:$n") }) { T("As it was sent", style = Hc.type.small, color = c.ink3) }
-                    if (r.isOpen("raw:$n")) Block(read.raw, c.raised, c.ink2)
+                    if (r.isOpen("raw:$n")) Block("raw", r, c.raised, c.ink2)
                 }
             }
         }
@@ -412,15 +445,15 @@ private fun ToldView(part: SessionPart.Told, prefix: String, r: Reading) {
 private fun PartView(part: SessionPart, prefix: String, r: Reading) {
     val c = Hc.colors
     when (part) {
-        is SessionPart.Said -> Markdown(part.text, r.open)
+        is SessionPart.Said -> Md("said", r)
         is SessionPart.Told -> ToldView(part, prefix, r)
         // What the provider said of the move may be long: it stands under the line.
         is SessionPart.Moved -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.width(3.dp).fillMaxHeight().background(c.waiting))
             Icon("handover", c.waiting, Modifier.padding(top = 2.dp), 14.dp)
             Column(Modifier.weight(1f)) {
-                RefText(part.moved.says, r.open, style = Hc.type.small)
-                part.moved.detail?.let { RefText(it, r.open, style = Hc.type.small, color = c.ink2) }
+                Ref("moved", r, style = Hc.type.small)
+                Ref("detail", r, style = Hc.type.small, color = c.ink2)
             }
         }
         is SessionPart.Act -> when (val about = part.step.about) {
@@ -428,12 +461,12 @@ private fun PartView(part: SessionPart, prefix: String, r: Reading) {
                 val chat = CHAT.matches(about.to)
                 val whom = if (chat) r.forWhom(about.to) else ""
                 val to = if (HANDLES.matches(about.to)) about.to.split(", ").joinToString(", ") { "@$it" } else about.to
-                Threaded(about.to, true, "→ " + (if (whom.isNotEmpty()) "$whom in " else "") + to, "thread".takeIf { chat }, false, r) { Markdown(about.text, r.open) }
+                Threaded(about.to, true, "→ " + (if (whom.isNotEmpty()) "$whom in " else "") + to, "thread".takeIf { chat }, false, r) { Md("sent", r) }
             }
             is StepIs.Status -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.width(3.dp).fillMaxHeight().background(c.working))
                 Icon("gauge", c.working, Modifier.padding(top = 2.dp), 14.dp)
-                RefText(about.text + if (about.why.isNotEmpty()) "  ${about.why}" else "", r.open, Modifier.weight(1f), Hc.type.small, c.ink2)
+                Ref("status", r, Modifier.weight(1f), Hc.type.small, c.ink2)
             }
             is StepIs.Rest -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(c.panel, Shape)) {
                 Box(Modifier.width(3.dp).fillMaxHeight().background(c.idle))
@@ -442,7 +475,7 @@ private fun PartView(part: SessionPart, prefix: String, r: Reading) {
                         Icon("rest", c.ink2, size = 14.dp)
                         RefText("Rested" + if (about.why.isNotEmpty()) ": ${about.why}" else "", r.open, style = Hc.type.small, color = c.ink2)
                     }
-                    if (about.text.isNotEmpty()) RefText(about.text, r.open, style = Hc.type.small)
+                    Ref("rest", r, style = Hc.type.small)
                 }
             }
             else -> StepRow(part.step, prefix, r)
@@ -461,31 +494,33 @@ private fun PartView(part: SessionPart, prefix: String, r: Reading) {
 }
 
 @Composable
-private fun Result(step: Step) {
+private fun Result(step: Step, r: Reading) {
     val c = Hc.colors
     val output = step.output
     if (output == null) T("No result yet.", Modifier.padding(bottom = 6.dp), Hc.type.small, c.ink3)
-    else if (output.isNotEmpty()) Block(output, c.raised, if (step.failed) c.failed else c.ink2)
+    else if (output.isNotEmpty()) Block("${step.n}:out", r, c.raised, if (step.failed) c.failed else c.ink2)
 }
 
 @Composable
-private fun Fields(fields: List<StepField>) {
-    for (field in fields) Column {
-        T(field.name, style = Hc.type.tiny, color = Hc.colors.ink3)
-        T(clipped(field.value, 3000), style = Hc.type.mono, lines = Int.MAX_VALUE)
+private fun Fields(step: Step, fields: List<StepField>, r: Reading) {
+    fields.forEachIndexed { i, field ->
+        Column {
+            T(field.name, style = Hc.type.tiny, color = Hc.colors.ink3)
+            Plain("${step.n}:field:$i", r, style = Hc.type.mono)
+        }
     }
 }
 
 /** A path a step read or wrote. A tap copies it, and says so for a moment. */
 @Composable
-private fun PathLine(path: String) {
+private fun PathLine(key: String, path: String, r: Reading) {
     val c = Hc.colors
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var copied by remember(path) { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { kotlinx.coroutines.delay(1200); copied = false } }
     Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).tap(label = "Copy the path") { clipboard.setText(androidx.compose.ui.text.AnnotatedString(path)); copied = true },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        T(path, Modifier.weight(1f), Hc.type.mono, c.ink2, lines = 3)
+        Plain(key, r, Modifier.weight(1f), Hc.type.mono, c.ink2)
         T(if (copied) "Copied" else "Copy", style = Hc.type.tiny, color = if (copied) c.working else c.accent)
     }
 }
@@ -520,16 +555,13 @@ private fun StepRow(step: Step, prefix: String, r: Reading) {
             }
             if (r.isOpen(key)) {
                 when (about) {
-                    is StepIs.Shell -> Block(about.command)
-                    is StepIs.File -> { for (path in about.paths) PathLine(path); if (about.patch.isNotEmpty()) Block(about.patch) }
-                    is StepIs.Headcount -> Fields(about.fields)
-                    is StepIs.Script -> Block(about.code)
-                    is StepIs.Said -> Block(about.text)
-                    is StepIs.Rest -> Block(about.text)
-                    is StepIs.Status -> Block(about.text)
-                    is StepIs.Tool -> about.fields?.takeIf { it.isNotEmpty() }?.let { Fields(it) } ?: if (step.input.isNotEmpty()) Block(step.input) else Unit
+                    is StepIs.File -> { about.paths.forEachIndexed { i, path -> PathLine("${step.n}:path:$i", path, r) }; Block("${step.n}:in", r) }
+                    is StepIs.Headcount -> Fields(step, about.fields, r)
+                    is StepIs.Tool -> { val named = about.fields; if (!named.isNullOrEmpty()) Fields(step, named, r) else Block("${step.n}:in", r) }
+                    // A command, a script, or words that were not sent: what the step was given, as it was written.
+                    else -> Block("${step.n}:in", r)
                 }
-                Result(step)
+                Result(step, r)
             }
         }
     }
@@ -547,10 +579,10 @@ private fun ArrivingView(session: SessionRecord, r: Reading) {
         Box(Modifier.alpha(if (one.waiting) 0.5f else 1f)) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 when (val item = one.item) {
-                    is ToldItem.Typed -> TypedView(key, item.from, item.text, r)
-                    is ToldItem.Handover -> HandoverView(item, key, r)
-                    is ToldItem.Heard -> HeardView(item, key, r)
-                    is ToldItem.Notice -> NoticeRow(item, key, r)
+                    is ToldItem.Typed -> TypedView("${one.id}:typed", key, item.from, r)
+                    is ToldItem.Handover -> HandoverView(item, one.id, key, r)
+                    is ToldItem.Heard -> HeardView(item, one.id, key, r)
+                    is ToldItem.Notice -> NoticeRow(item, one.id, key, r)
                     is ToldItem.Unread -> {}
                 }
             }

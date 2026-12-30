@@ -230,6 +230,14 @@ private fun Missing(address: Address) {
  */
 @Composable
 private fun ChatView(company: Company, now: Snapshot, address: Address, person: Person?, workspace: Workspace, open: (Address) -> Unit) {
+    // A chat and a session count what they find, and mark what they count themselves. Nothing else in the view marks
+    // the words by itself, so the count and the marks agree. Where words are only marked, that is turned on again.
+    val find = LocalFind.current
+    CompositionLocalProvider(LocalFind provides null) { Talking(company, now, address, person, workspace, open, find) }
+}
+
+@Composable
+private fun Talking(company: Company, now: Snapshot, address: Address, person: Person?, workspace: Workspace, open: (Address) -> Unit, find: Find?) {
     val c = Hc.colors
     // Which face of a person was last read is kept with the workspace, so coming back finds the view as it was left.
     val face = workspace.faces[address.key] ?: "chat"
@@ -255,11 +263,11 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
     LaunchedEffect(latest.size, sending.size) { if (messages.isNotEmpty() && workspace.pointed[address.key] == null && pointed == null) list.scrollToItem(messages.size + 2) }
     // Every place the words being looked for stand in the posts, as they are drawn. The post of the one gone to is
     // outlined and brought into sight, and the match itself stands out in it.
-    val find = LocalFind.current
     val hits = remember(messages, find?.query) { find?.query?.takeIf { it.isNotBlank() }?.let { q -> matches(messages.map { it.text }, q) }.orEmpty() }
     val gone = if (hits.isEmpty() || find == null || face != "chat") null else hits[Math.floorMod(find.at, hits.size)]
     val foundAt = gone?.item
-    LaunchedEffect(find, hits.size, face) { find?.count = if (face == "chat") hits.size else find?.count }
+    // The chat counts here and the session counts for itself. The context only marks the words, so it has no count.
+    LaunchedEffect(find, hits.size, face) { find?.count = when (face) { "chat" -> hits.size; "context" -> null; else -> find?.count } }
     // A post out of sight is gone to; the text then brings the match itself into view, as it does in a post already in sight.
     LaunchedEffect(foundAt, find?.at) {
         val row = (foundAt ?: return@LaunchedEffect) + if (talk.peer) 1 else 0
@@ -344,7 +352,7 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
         }
         when (face) {
             "live" -> {
-                SessionFace(company, person!!.handle, open, Modifier.weight(1f))
+                SessionFace(company, person!!.handle, open, Modifier.weight(1f), find)
                 // What is written here is typed into the session itself, where a message would wait for the agent to read it.
                 var refused by remember { mutableStateOf<String?>(null) }
                 refused?.let { Box(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) { Callout(Tone.Failed) { T(it, lines = 4) } } }
@@ -359,7 +367,7 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
                     }
                 }
             }
-            "context" -> ContextFace(company, now, person!!, workspace, open, Modifier.weight(1f))
+            "context" -> CompositionLocalProvider(LocalFind provides find) { ContextFace(company, now, person!!, workspace, open, Modifier.weight(1f)) }
             else -> {
                 LazyColumn(Modifier.weight(1f), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)) {
                     if (talk.peer) item(key = "peer") { T("A chat with another company. The people and tickets they name are theirs, so nothing in what they write is linked.", Modifier.padding(horizontal = Dim.pad, vertical = 6.dp), Hc.type.small, c.ink3, lines = 3) }
@@ -378,8 +386,8 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
                                         T(if (mine) "You" else if (message.afar) "@" + message.from else from?.name ?: message.from, style = Hc.type.small.copy(fontWeight = FontWeight.Bold))
                                         T(if (onItsWay) "on its way" else message.at, Modifier.padding(start = 8.dp), Hc.type.tiny, c.ink3)
                                     }
-                                    if (message.afar) Markdown(message.text, open, Modifier.padding(top = 2.dp), linked = false, gone = if (index == foundAt) gone?.nth ?: -1 else -1)
-                                    else Markdown(message.text, open, Modifier.padding(top = 2.dp), image = company::image, onImage = { viewing = it }, gone = if (index == foundAt) gone?.nth ?: -1 else -1)
+                                    if (message.afar) Markdown(message.text, open, Modifier.padding(top = 2.dp), linked = false, gone = if (index == foundAt) gone?.nth ?: -1 else -1, find = find?.query.orEmpty())
+                                    else Markdown(message.text, open, Modifier.padding(top = 2.dp), image = company::image, onImage = { viewing = it }, gone = if (index == foundAt) gone?.nth ?: -1 else -1, find = find?.query.orEmpty())
                                 }
                             }
                             if (gap && index == older.lastIndex) T("Posts between these and the latest are not shown.", Modifier.fillMaxWidth().padding(horizontal = Dim.pad, vertical = 10.dp), Hc.type.small, c.ink3, lines = 2)

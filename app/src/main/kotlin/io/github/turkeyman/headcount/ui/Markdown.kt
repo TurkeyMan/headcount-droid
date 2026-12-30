@@ -8,6 +8,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.getValue
@@ -74,15 +75,16 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun Markdown(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modifier, style: TextStyle = Hc.type.body, color: Color = Hc.colors.ink,
-    image: (suspend (String) -> ByteArray?)? = null, onImage: ((String) -> Unit)? = null, linked: Boolean = true, gone: Int = -1) {
+    image: (suspend (String) -> ByteArray?)? = null, onImage: ((String) -> Unit)? = null, linked: Boolean = true, gone: Int = -1, find: String? = null) {
     val c = Hc.colors
     val blocks = remember(text) { parseMarkdown(text) }
     val link = TextLinkStyles(SpanStyle(color = c.accent, fontWeight = FontWeight.SemiBold))
     val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = style.fontSize * 0.9f, background = c.pressed)
     val inked = style.copy(color = color)
 
-    // Words being looked for in the view are marked wherever they stand.
-    val sought = LocalFind.current?.query.orEmpty()
+    // Words being looked for in the view are marked wherever they stand. A view that draws only some of its text to be
+    // found gives the words itself, as [find].
+    val sought = find ?: LocalFind.current?.query.orEmpty()
     val found = SpanStyle(background = c.waiting.copy(alpha = 0.45f))
     // The one gone to stands out from the rest. Matches are counted through the text in the order it is drawn, as the
     // view counted them, so [gone] is found by how many were seen before each stretch.
@@ -155,10 +157,10 @@ fun Markdown(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modif
 }
 
 /** Text marked where the words looked for stand, and where in it the match gone to begins, or -1 where that one is not here. */
-private class Shown(val text: AnnotatedString, val at: Int)
+internal class Shown(val text: AnnotatedString, val at: Int)
 
 /** Where match number [nth] of [sought] begins in [text], or -1 where there is none. Case is not minded. */
-private fun placeOf(text: String, sought: String, nth: Int): Int {
+internal fun placeOf(text: String, sought: String, nth: Int): Int {
     if (nth < 0 || sought.isBlank()) return -1
     var at = text.indexOf(sought, ignoreCase = true)
     repeat(nth) { if (at >= 0) at = text.indexOf(sought, at + sought.length, ignoreCase = true) }
@@ -168,11 +170,13 @@ private fun placeOf(text: String, sought: String, nth: Int): Int {
 /**
  * Text in which words are looked for. Where the match gone to stands in it, that match is brought into view: a long
  * post is taller than the screen, and a line of code wider, so going to the post alone can leave the match out of sight.
+ * Text kept to a few [lines] ends in an ellipsis where it does not fit.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Sought(shown: Shown, modifier: Modifier = Modifier, style: TextStyle, wrap: Boolean = true) {
-    if (shown.at < 0) { BasicText(shown.text, modifier, style, softWrap = wrap); return }
+internal fun Sought(shown: Shown, modifier: Modifier = Modifier, style: TextStyle, wrap: Boolean = true, lines: Int = Int.MAX_VALUE) {
+    val overflow = if (lines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis
+    if (shown.at < 0) { BasicText(shown.text, modifier, style, softWrap = wrap, maxLines = lines, overflow = overflow); return }
     val bring = remember { BringIntoViewRequester() }
     var laid by remember { mutableStateOf<TextLayoutResult?>(null) }
     // Once for each match gone to, so that reading on from there is not undone when the text is laid out again. It
@@ -182,7 +186,7 @@ private fun Sought(shown: Shown, modifier: Modifier = Modifier, style: TextStyle
         withFrameNanos { }
         if (shown.at < layout.layoutInput.text.length) bring.bringIntoView(layout.getBoundingBox(shown.at))
     }
-    BasicText(shown.text, modifier.bringIntoViewRequester(bring), style, onTextLayout = { laid = it }, softWrap = wrap)
+    BasicText(shown.text, modifier.bringIntoViewRequester(bring), style, onTextLayout = { laid = it }, softWrap = wrap, maxLines = lines, overflow = overflow)
 }
 
 /**

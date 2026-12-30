@@ -186,13 +186,13 @@ class SampleCompany : Company {
         val entries = if (id == "S-1") listOf(
             RecordEntry("1", "text", "user", null, "Start on $ticket."),
             RecordEntry("2", "text", "assistant", null, "Read the ticket. The stream has no reconnect path yet; I'll write that first."),
-            RecordEntry("3", "call", null, "Edit", """{"file_path":"src/stream.ts"}"""),
+            RecordEntry("3", "call", null, "Edit", """{"file_path":"src/server/events/stream.ts"}"""),
             RecordEntry("4", "result", null, "Edit", "ok"),
         ) else listOf(
             RecordEntry("1", "text", "user", null, "[Handover] You are taking over from your own previous session (S-1). Carry on from where it stands.\n\nThe reconnect path is written. Its tests are next."),
-            RecordEntry("2", "text", "user", null, "[Harness notices: 2 new]\n1. @morgan in C-3:41 \"@morgan ↔ @$handle\": How is the stream coming along?\n2. $ticket was moved to in progress.\n\nThese are automated notices from the harness, not a person speaking in this session."),
+            RecordEntry("2", "text", "user", null, "[Harness notices: 2 new]\n1. @morgan in C-3:41 \"@morgan ↔ @$handle\": How is the stream coming along?\n2. $ticket was moved to in progress.\n\n[Unread in group chats, not addressed to you: C-88 \"Release planning\" (3). Read them only if they bear on your work.]\n\nThese are automated notices from the harness, not a person speaking in this session."),
             RecordEntry("3", "text", "assistant", null, "The failing case is the reconnect path. I'll read the stream code first."),
-            RecordEntry("4", "call", null, "Read", """{"file_path":"src/stream.ts"}"""),
+            RecordEntry("4", "call", null, "Read", """{"file_path":"src/server/events/stream.ts"}"""),
             RecordEntry("5", "result", null, "Read", "export function stream(url) {\n  // reconnects after a drop\n}"),
         ) + listOfNotNull(state.value.person(handle)?.moved?.let { RecordEntry("5.5", "model_moved", "host", null, "", moved = it) }) + listOf(
             RecordEntry("6", "call", null, "Bash", """{"command":"npm test -- stream","description":"Run the stream tests"}"""),
