@@ -77,6 +77,30 @@ class SessionTest {
         assertTrue(stepOf("mcp__other__memory", """{"action":"get"}""") is StepIs.Tool)
     }
 
+    @Test fun `an action is said in plain words, and what is listed is several`() {
+        // Each is said as a person would say it, also where its name alone would not.
+        val words = """
+            ticket: list=List tickets | create=Create ticket | issue_file=File issue | note=Note on ticket | item_add=Add ticket item | item_set=Set ticket item | sign_off=Sign off ticket | link=Add link | code_ref_add=Add code reference | code_ref_update=Update code reference | code_ref_remove=Remove code reference | record_command=Record command output | command_result=Read command result | templates=List templates | template_define=Define template | finalisation_get=Read finalisation records | finalisation_artifact=Declare finalisation artifact | finalisation_plan=Propose finalisation plan | finalisation_observation=Record finalisation observation
+            review: request=Request review | get=Read review | submit=Submit review | rebase=Carry review over a rebase | land_review=Land review | land_assert_rebase=Vouch for a clean rebase | land_request=Request landing | land_status=Check landing
+            forge: pr_create=Create pull request | pr_get=Read pull request | pr_update=Update pull request | pr_comments=Read comments on pull request | pr_comment=Comment on pull request | pr_thread_resolve=Resolve pull request thread | pr_close=Close pull request | pr_merge=Merge pull request | ci_runs=Read CI runs | ci_artifacts=List CI artifacts | releases=List releases | download=Download from GitHub | read_status=Check GitHub read | op_status=Check GitHub operation | issues=List GitHub issues | issue_get=Read GitHub issue | issue_comment=Comment on GitHub issue | issue_close=Close GitHub issue | connection_get=Read GitHub connection | connection_set=Connect GitHub account | account_stage=Enroll GitHub account | connection_clear=Disconnect GitHub account | project_repository_set=Link repository to project | ci_policy_set=Set required CI checks | pr_policy_set=Set pull request policy
+            worktree: create=Create worktree | push=Push worktree | fetch=Fetch worktree | status=Check worktree | remove=Remove worktree | request=Request worktree
+            conversation: open=Open chat | list=List chats | invite=Invite to chat | edit=Edit chat | conclude=Conclude chat | image=Look at image
+            ask: decision=Ask for a decision | assistance=Ask for help | escalate=Escalate | answer=Answer decision | list=List requests | get=Read decision | revise=Revise decision | withdraw=Withdraw decision
+            notices: inbox=Read inbox | subscribe=Follow | subscriptions=List what is followed | unsubscribe=Stop following | events=Read recent events | broadcast=Announce | broadcast_wake=Set waking by announcements
+            kb: write=Write article | history=Read history of article | archive=Archive article | tags=List tags | query=Query knowledge
+            memory: get=Read memory | set=Set memory | delete=Delete memory
+            vault: store=Store vault item | search=Search the vault | fetch=Fetch vault item
+            project: list=List projects | status=Read project status | define=Define project | milestone=Set milestone
+            staff: who_knows=Ask who knows | list=List the team | org_chart=Read the org chart | expertise=Set expertise | accounts=List accounts | worker_spawn=Spawn worker | retire=Retire worker | restore=Restore worker | hire=Hire worker | set=Set worker | pause=Pause worker | delete=Delete worker | seat=Assign seat | position_define=Define role | position_clone=Clone role | position_delete=Delete role | account_define=Define account | account_delete=Delete account | guidance_set=Set guidance | guidance_backfill=Write guidance into homes
+            session: record_read=Read record | record_query=Search records | list=List sessions | summary=Summarise sessions | stoppages=List stoppages | handover_give=Hand over | handover=Ask for a handover | staff_handover=Hand over an agent's work | effort=Set effort | switch=Switch session | interrupt=Interrupt session | input=Type into session | host_pause=Pause or resume all agents | host_restart=Restart the host
+        """.trimIndent().lines().associate { it.substringBefore(": ") to it.substringAfter(": ").split(" | ").map { one -> one.substringBefore('=') to one.substringAfter('=') } }
+        for ((group, actions) in words) for ((action, label) in actions)
+            assertEquals("$group $action", label, (stepOf("mcp__headcount__$group", """{"action":"$action","args":{}}""") as StepIs.Headcount).label)
+        // One that stands alone is said the same; a word that already says several takes no s.
+        assertEquals(listOf("List tickets", "List tags", "List sessions", "Read CI runs"),
+            listOf("ticket_list", "tags_list", "sessions_list", "forge_ci_runs").map { (stepOf("mcp__harness__$it", "{}") as StepIs.Headcount).label })
+    }
+
     @Test fun `steps are grouped, with words to others and notes standing on their own unless they failed`() {
         val parts = gathered(listOf(
             call(1, "Read", """{"file_path":"a"}"""), call(2, "Read", """{"file_path":"b"}"""), result(3, "Read", "B"), result(4, "Bash", "stray"),

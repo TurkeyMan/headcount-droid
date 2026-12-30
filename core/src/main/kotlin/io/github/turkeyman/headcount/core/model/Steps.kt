@@ -54,9 +54,20 @@ private val VERB = mapOf("get" to "Read", "read" to "Read", "list" to "List", "v
     "summary" to "Summarise", "recent" to "Read recent", "query" to "Query", "rebase" to "Rebase", "resolve" to "Resolve", "close" to "Close", "give" to "Give", "clone" to "Clone")
 private val SAID = mapOf("whoami" to "Read own seat", "who_knows" to "Ask who knows", "org_chart" to "Read the org chart", "search" to "Search", "inbox" to "Read inbox", "escalate" to "Escalate",
     "subscribe" to "Follow", "unsubscribe" to "Stop following", "subscriptions" to "List what is followed", "status_update" to "Set status", "rest_note" to "Rest",
-    "ask_decision" to "Ask for a decision", "ask_assistance" to "Ask for help", "broadcast_notice" to "Announce", "broadcast_wake" to "Wake", "ticket_sign_off" to "Sign off ticket",
+    "ask_decision" to "Ask for a decision", "ask_assistance" to "Ask for help", "broadcast_notice" to "Announce", "broadcast_wake" to "Set waking by announcements", "ticket_sign_off" to "Sign off ticket",
     "forge_op_status" to "Check GitHub operation", "pr_thread_resolve" to "Resolve pull request thread", "project_status" to "Read project status", "knowledge_query" to "Query knowledge",
-    "forge_issues" to "List GitHub issues")
+    "forge_issues" to "List GitHub issues",
+    // Those whose name, taken word by word, says it badly.
+    "decision_list" to "List requests", "attachment_view" to "Look at image", "forge_ci_runs" to "Read CI runs", "forge_ci_artifacts" to "List CI artifacts", "forge_releases" to "List releases",
+    "forge_artifact_download" to "Download from GitHub", "forge_artifact_status" to "Check GitHub read", "forge_account_stage" to "Enroll GitHub account",
+    "forge_connection_set" to "Connect GitHub account", "forge_connection_clear" to "Disconnect GitHub account", "forge_project_repository_set" to "Link repository to project",
+    "forge_ci_policy_set" to "Set required CI checks", "review_rebase" to "Carry review over a rebase", "land_assert_rebase" to "Vouch for a clean rebase", "record_query" to "Search records",
+    "stoppages" to "List stoppages", "handover_give" to "Hand over", "session_handover" to "Ask for a handover", "staff_handover" to "Hand over an agent's work", "session_effort" to "Set effort",
+    "session_interrupt" to "Interrupt session", "session_input" to "Type into session", "host_pause" to "Pause or resume all agents", "host_restart" to "Restart the host",
+    "staff_list" to "List the team", "worker_spawn" to "Spawn worker", "startup_guidance_set" to "Set guidance", "startup_homes_backfill" to "Write guidance into homes", "issue_file" to "File issue",
+    "code_ref_add" to "Add code reference", "code_ref_update" to "Update code reference", "code_ref_remove" to "Remove code reference", "record_command" to "Record command output",
+    "command_result_view" to "Read command result", "finalisation_metadata_get" to "Read finalisation records", "finalisation_artifact_record" to "Declare finalisation artifact",
+    "finalisation_plan_record" to "Propose finalisation plan", "finalisation_observation_record" to "Record finalisation observation", "vault_search" to "Search the vault")
 // Which family an action belongs to, for its mark.
 private val FAMILY = listOf(Regex("^(?:ticket|item|review|land|milestone)") to "tickets", Regex("^(?:decision|ask_decision)") to "decision", Regex("^(?:conv|broadcast|ask|inbox|escalate)") to "chats",
     Regex("^(?:pr|forge|worktree)") to "pull", Regex("^(?:kb|context|vault|search|who_knows|knowledge|record|tags)") to "knowledge",
@@ -113,7 +124,8 @@ private fun headcount(action: String, args: JsonObject?): StepIs.Headcount {
     val rest = words.drop(1)
     val verb = VERB[rest.lastOrNull()] ?: VERB[rest.firstOrNull()]
     val noun = NOUN[words[0]]
-    val label = SAID[action] ?: if (noun != null && verb != null) "$verb " + (listOf(noun) + rest.dropLast(1).filter { it !in VERB }).joinToString(" ")
+    // What is listed is several: tickets, not a ticket.
+    val label = SAID[action] ?: if (noun != null && verb != null) ("$verb " + (listOf(noun) + rest.dropLast(1).filter { it !in VERB }).joinToString(" ")).let { if (it.startsWith("List ") && !it.endsWith("s")) it + "s" else it }
         else action.replace('_', ' ').replaceFirstChar(Char::uppercase)
     val key = args?.let { given -> ABOUT.firstOrNull { given[it].present() } }
     val named = key?.let { args[it] }
