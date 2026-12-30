@@ -20,6 +20,41 @@ sealed interface Block {
     data object Rule : Block
 }
 
+/** How often [sought] stands in [text]. Case is not minded, and one match ends before the next begins. */
+fun occurrences(text: String, sought: String): Int {
+    if (sought.isBlank()) return 0
+    var count = 0
+    var at = text.indexOf(sought, ignoreCase = true)
+    while (at >= 0) { count++; at = text.indexOf(sought, at + sought.length, ignoreCase = true) }
+    return count
+}
+
+/**
+ * The stretches of text that [blocks] are drawn as, in the order they are drawn. Each is drawn by itself, so words
+ * being looked for are found within one and never across two. A list's bullets and an image's name are not among them.
+ */
+fun stretches(blocks: List<Block>): List<String> = blocks.flatMap { block ->
+    fun said(spans: List<Span>) = spans.joinToString("") { it.text }
+    when (block) {
+        is Block.Heading -> listOf(said(block.text))
+        is Block.Paragraph -> listOf(said(block.text))
+        is Block.Item -> listOf(said(block.text))
+        is Block.Quote -> listOf(said(block.text))
+        is Block.Code -> listOf(block.text)
+        // Every row is drawn as wide as the widest, a missing cell as an empty one.
+        is Block.Table -> block.rows.maxOfOrNull { it.size }.let { columns -> block.rows.flatMap { cells -> (0 until (columns ?: 0)).map { said(cells.getOrElse(it) { emptyList() }) } } }
+        is Block.Image, Block.Rule -> emptyList()
+    }
+}
+
+/** One place where words being looked for stand: in which of several texts, and which of that text's matches it is, counted from 0. */
+data class Match(val item: Int, val nth: Int)
+
+/** Every place [sought] stands in [texts] as they are drawn from Markdown, text by text. */
+fun matches(texts: List<String>, sought: String): List<Match> = if (sought.isBlank()) emptyList() else texts.flatMapIndexed { item, text ->
+    (0 until stretches(parseMarkdown(text)).sumOf { occurrences(it, sought) }).map { Match(item, it) }
+}
+
 private val FENCE = Regex("""^\s*(```|~~~)""")
 private val HEADING = Regex("""^(#{1,6})\s+(.*?)\s*#*$""")
 private val RULE = Regex("""^\s*([-*_])(\s*\1){2,}\s*$""")

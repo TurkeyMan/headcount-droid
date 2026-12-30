@@ -1,6 +1,15 @@
 package io.github.turkeyman.headcount.ui
 
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.text.TextLayoutResult
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -42,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.Block
 import io.github.turkeyman.headcount.core.model.Span
+import io.github.turkeyman.headcount.core.model.occurrences
 import io.github.turkeyman.headcount.core.model.parseMarkdown
 import io.github.turkeyman.headcount.theme.Dim
 import io.github.turkeyman.headcount.theme.Hc
@@ -64,7 +74,7 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun Markdown(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modifier, style: TextStyle = Hc.type.body, color: Color = Hc.colors.ink,
-    image: (suspend (String) -> ByteArray?)? = null, onImage: ((String) -> Unit)? = null, linked: Boolean = true) {
+    image: (suspend (String) -> ByteArray?)? = null, onImage: ((String) -> Unit)? = null, linked: Boolean = true, gone: Int = -1) {
     val c = Hc.colors
     val blocks = remember(text) { parseMarkdown(text) }
     val link = TextLinkStyles(SpanStyle(color = c.accent, fontWeight = FontWeight.SemiBold))
@@ -74,7 +84,12 @@ fun Markdown(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modif
     // Words being looked for in the view are marked wherever they stand.
     val sought = LocalFind.current?.query.orEmpty()
     val found = SpanStyle(background = c.waiting.copy(alpha = 0.45f))
-    fun words(spans: List<Span>): AnnotatedString = marked(buildAnnotatedString {
+    // The one gone to stands out from the rest. Matches are counted through the text in the order it is drawn, as the
+    // view counted them, so [gone] is found by how many were seen before each stretch.
+    val here = SpanStyle(background = c.accent.copy(alpha = 0.55f))
+    var seen = 0
+    fun shown(text: AnnotatedString): Shown = Shown(marked(text, sought, found, gone - seen, here), placeOf(text.text, sought, gone - seen)).also { seen += occurrences(text.text, sought) }
+    fun words(spans: List<Span>): Shown = shown(buildAnnotatedString {
         for (span in spans) {
             val look = SpanStyle(fontWeight = if (span.bold) FontWeight.Bold else null, fontStyle = if (span.italic) FontStyle.Italic else null)
             withStyle(if (span.code) look.merge(code) else look) {
@@ -86,15 +101,15 @@ fun Markdown(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modif
                 }
             }
         }
-    }, sought, found)
+    })
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         var index = 0
         while (index < blocks.size) {
             val block = blocks[index++]
             when (block) {
-                is Block.Paragraph -> BasicText(words(block.text), style = inked)
-                is Block.Heading -> BasicText(words(block.text), Modifier.padding(top = 4.dp).semantics { heading() },
+                is Block.Paragraph -> Sought(words(block.text), style = inked)
+                is Block.Heading -> Sought(words(block.text), Modifier.padding(top = 4.dp).semantics { heading() },
                     inked.copy(fontWeight = FontWeight.Bold, fontSize = style.fontSize * (if (block.level == 1) 1.25f else if (block.level == 2) 1.12f else 1f), lineHeight = style.lineHeight * 1.15f))
                 // The items of one list sit closer together than blocks do.
                 is Block.Item -> Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -102,17 +117,17 @@ fun Markdown(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modif
                     while (item is Block.Item) {
                         Row(Modifier.padding(start = (item.depth * 16).dp)) {
                             BasicText(item.marker, Modifier.widthIn(min = 18.dp).padding(end = 6.dp), inked.copy(color = c.ink2))
-                            BasicText(words(item.text), Modifier.weight(1f), inked)
+                            Sought(words(item.text), Modifier.weight(1f), inked)
                         }
                         item = blocks.getOrNull(index)?.takeIf { it is Block.Item }?.also { index++ }
                     }
                 }
                 is Block.Code -> Box(Modifier.fillMaxWidth().background(c.raised).border(Dim.line, c.line).horizontalScroll(rememberScrollState()).padding(10.dp)) {
-                    BasicText(block.text, style = Hc.type.mono.copy(color = color, fontSize = 13.sp, lineHeight = 18.sp), softWrap = false)
+                    Sought(shown(AnnotatedString(block.text)), style = Hc.type.mono.copy(color = color, fontSize = 13.sp, lineHeight = 18.sp), wrap = false)
                 }
                 is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
                     Box(Modifier.width(3.dp).fillMaxHeight().background(c.lineStrong))
-                    BasicText(words(block.text), Modifier.padding(start = 10.dp), inked.copy(color = c.ink2))
+                    Sought(words(block.text), Modifier.padding(start = 10.dp), inked.copy(color = c.ink2))
                 }
                 is Block.Table -> Column(Modifier.horizontalScroll(rememberScrollState()).border(Dim.line, c.line)) {
                     val columns = block.rows.maxOf { it.size }
@@ -121,7 +136,7 @@ fun Markdown(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modif
                     block.rows.forEachIndexed { row, cells ->
                         if (row > 0) Box(Modifier.width(width * columns).height(Dim.line).background(c.line))
                         Row(Modifier.background(if (row == 0) c.raised else Color.Transparent)) {
-                            for (column in 0 until columns) BasicText(words(cells.getOrElse(column) { emptyList() }), Modifier.width(width).padding(horizontal = 8.dp, vertical = 6.dp),
+                            for (column in 0 until columns) Sought(words(cells.getOrElse(column) { emptyList() }), Modifier.width(width).padding(horizontal = 8.dp, vertical = 6.dp),
                                 inked.copy(fontSize = style.fontSize * 0.9f, lineHeight = style.lineHeight * 0.9f, fontWeight = if (row == 0) FontWeight.Bold else null))
                         }
                     }
@@ -137,6 +152,37 @@ fun Markdown(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modif
             }
         }
     }
+}
+
+/** Text marked where the words looked for stand, and where in it the match gone to begins, or -1 where that one is not here. */
+private class Shown(val text: AnnotatedString, val at: Int)
+
+/** Where match number [nth] of [sought] begins in [text], or -1 where there is none. Case is not minded. */
+private fun placeOf(text: String, sought: String, nth: Int): Int {
+    if (nth < 0 || sought.isBlank()) return -1
+    var at = text.indexOf(sought, ignoreCase = true)
+    repeat(nth) { if (at >= 0) at = text.indexOf(sought, at + sought.length, ignoreCase = true) }
+    return at
+}
+
+/**
+ * Text in which words are looked for. Where the match gone to stands in it, that match is brought into view: a long
+ * post is taller than the screen, and a line of code wider, so going to the post alone can leave the match out of sight.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Sought(shown: Shown, modifier: Modifier = Modifier, style: TextStyle, wrap: Boolean = true) {
+    if (shown.at < 0) { BasicText(shown.text, modifier, style, softWrap = wrap); return }
+    val bring = remember { BringIntoViewRequester() }
+    var laid by remember { mutableStateOf<TextLayoutResult?>(null) }
+    // Once for each match gone to, so that reading on from there is not undone when the text is laid out again. It
+    // waits for the text to be laid out, and a frame more for a list that has just gone to this post to settle.
+    LaunchedEffect(shown.at) {
+        val layout = snapshotFlow { laid }.filterNotNull().first()
+        withFrameNanos { }
+        if (shown.at < layout.layoutInput.text.length) bring.bringIntoView(layout.getBoundingBox(shown.at))
+    }
+    BasicText(shown.text, modifier.bringIntoViewRequester(bring), style, onTextLayout = { laid = it }, softWrap = wrap)
 }
 
 /**
@@ -174,7 +220,8 @@ private val THUMBNAIL = 112.dp
 
 /**
  * Words being looked for in the view in use: what is sought, which of what was found is gone to, and how many there
- * are. The view counts what it holds and goes to the one chosen; text marks the words wherever it draws them.
+ * are. The view counts what it holds and goes to the one chosen; text marks the words wherever it draws them, and
+ * Markdown told which of its matches is gone to marks that one apart.
  */
 class Find {
     var query by mutableStateOf("")
@@ -187,13 +234,14 @@ class Find {
 /** The search of the view being drawn, or null while nothing is sought. */
 val LocalFind = compositionLocalOf<Find?> { null }
 
-/** [text] with every stretch that matches [sought] given [look]. Case is not minded. */
-fun marked(text: AnnotatedString, sought: String, look: SpanStyle): AnnotatedString {
+/** [text] with every stretch that matches [sought] given [look], and the one that is number [gone] of them, counted from 0, given [here]. Case is not minded. */
+fun marked(text: AnnotatedString, sought: String, look: SpanStyle, gone: Int = -1, here: SpanStyle = look): AnnotatedString {
     if (sought.isBlank()) return text
     var at = text.text.indexOf(sought, ignoreCase = true)
     if (at < 0) return text
     return buildAnnotatedString {
         append(text)
-        while (at >= 0) { addStyle(look, at, at + sought.length); at = text.text.indexOf(sought, at + sought.length, ignoreCase = true) }
+        var nth = 0
+        while (at >= 0) { addStyle(if (nth++ == gone) here else look, at, at + sought.length); at = text.text.indexOf(sought, at + sought.length, ignoreCase = true) }
     }
 }

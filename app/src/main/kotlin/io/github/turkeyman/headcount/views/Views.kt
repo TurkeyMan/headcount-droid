@@ -122,6 +122,7 @@ import androidx.compose.ui.draw.rotate
 import io.github.turkeyman.headcount.ui.Sheet
 import androidx.compose.ui.graphics.Color
 import io.github.turkeyman.headcount.core.model.Block
+import io.github.turkeyman.headcount.core.model.matches
 import io.github.turkeyman.headcount.core.model.parseMarkdown
 import io.github.turkeyman.headcount.ui.ImageViewer
 import io.github.turkeyman.headcount.ui.Viewed
@@ -252,12 +253,18 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
     // What has arrived is let go of, and what is still on its way is counted from where the chat now stands.
     LaunchedEffect(arrived) { if (arrived > 0) sending = sending.drop(arrived).map { it.first to (latest.lastOrNull()?.id ?: 0L) } }
     LaunchedEffect(latest.size, sending.size) { if (messages.isNotEmpty() && workspace.pointed[address.key] == null && pointed == null) list.scrollToItem(messages.size + 2) }
-    // The posts that hold the words being looked for; the one gone to is outlined and brought into sight.
+    // Every place the words being looked for stand in the posts, as they are drawn. The post of the one gone to is
+    // outlined and brought into sight, and the match itself stands out in it.
     val find = LocalFind.current
-    val hits = remember(messages, find?.query) { find?.query?.takeIf { it.isNotBlank() }?.let { q -> messages.indices.filter { messages[it].text.contains(q, ignoreCase = true) } }.orEmpty() }
-    val foundAt = if (hits.isEmpty() || find == null || face != "chat") null else hits[Math.floorMod(find.at, hits.size)]
+    val hits = remember(messages, find?.query) { find?.query?.takeIf { it.isNotBlank() }?.let { q -> matches(messages.map { it.text }, q) }.orEmpty() }
+    val gone = if (hits.isEmpty() || find == null || face != "chat") null else hits[Math.floorMod(find.at, hits.size)]
+    val foundAt = gone?.item
     LaunchedEffect(find, hits.size, face) { find?.count = if (face == "chat") hits.size else find?.count }
-    LaunchedEffect(foundAt, find?.at) { if (foundAt != null) list.scrollToItem(foundAt + if (talk.peer) 1 else 0) }
+    // A post out of sight is gone to; the text then brings the match itself into view, as it does in a post already in sight.
+    LaunchedEffect(foundAt, find?.at) {
+        val row = (foundAt ?: return@LaunchedEffect) + if (talk.peer) 1 else 0
+        if (list.layoutInfo.visibleItemsInfo.none { it.index == row }) list.scrollToItem(row)
+    }
     // The post a link pointed at is marked and brought into sight, once the chat has been read.
     val wanted = workspace.pointed[address.key]
     LaunchedEffect(wanted, latest.isEmpty()) {
@@ -371,8 +378,8 @@ private fun ChatView(company: Company, now: Snapshot, address: Address, person: 
                                         T(if (mine) "You" else if (message.afar) "@" + message.from else from?.name ?: message.from, style = Hc.type.small.copy(fontWeight = FontWeight.Bold))
                                         T(if (onItsWay) "on its way" else message.at, Modifier.padding(start = 8.dp), Hc.type.tiny, c.ink3)
                                     }
-                                    if (message.afar) Markdown(message.text, open, Modifier.padding(top = 2.dp), linked = false)
-                                    else Markdown(message.text, open, Modifier.padding(top = 2.dp), image = company::image, onImage = { viewing = it })
+                                    if (message.afar) Markdown(message.text, open, Modifier.padding(top = 2.dp), linked = false, gone = if (index == foundAt) gone?.nth ?: -1 else -1)
+                                    else Markdown(message.text, open, Modifier.padding(top = 2.dp), image = company::image, onImage = { viewing = it }, gone = if (index == foundAt) gone?.nth ?: -1 else -1)
                                 }
                             }
                             if (gap && index == older.lastIndex) T("Posts between these and the latest are not shown.", Modifier.fillMaxWidth().padding(horizontal = Dim.pad, vertical = 10.dp), Hc.type.small, c.ink3, lines = 2)
