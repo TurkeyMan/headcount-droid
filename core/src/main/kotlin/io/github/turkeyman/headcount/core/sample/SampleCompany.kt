@@ -195,7 +195,7 @@ class SampleCompany : Company {
             RecordEntry("4", "call", null, "Read", """{"file_path":"src/server/events/stream.ts"}"""),
             RecordEntry("5", "result", null, "Read", "export function stream(url) {\n  // reconnects after a drop\n}"),
         ) + listOfNotNull(state.value.person(handle)?.moved?.let { RecordEntry("5.5", "model_moved", "host", null, "", moved = it) }) + listOf(
-            RecordEntry("6", "call", null, "Bash", """{"command":"npm test -- stream","description":"Run the stream tests"}"""),
+            RecordEntry("6", "call", null, "Bash", """{"command":"npm test -- stream --bail 2>&1 | grep -c 'failed' # how many fail","description":"Run the stream tests"}"""),
             RecordEntry("7", "result", null, "Bash", "14 passed, 2 failed\n  replay depth: expected 50, got 0"),
             RecordEntry("8", "call", null, "mcp__harness__ticket_update", """{"ticket":"$ticket","now":"Two tests fail on replay depth"}"""),
             RecordEntry("9", "result", null, "mcp__harness__ticket_update", "ok"),

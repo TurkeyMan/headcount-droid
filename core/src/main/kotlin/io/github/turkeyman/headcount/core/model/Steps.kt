@@ -18,8 +18,8 @@ data class StepField(val name: String, val value: String)
 sealed interface StepIs {
     val group: String
 
-    /** A command; [label] is what the agent said it was for, if it did. */
-    data class Shell(val label: String, val command: String) : StepIs { override val group get() = "shell" }
+    /** A command; [label] is what the agent said it was for, if it did, and [language] the shell it was written for: "bash" or "powershell". */
+    data class Shell(val label: String, val command: String, val language: String = "bash") : StepIs { override val group get() = "shell" }
     /** A file read, written or edited; [patch] is the change where the step carried one. */
     data class File(val label: String, val paths: List<String>, val patch: String = "") : StepIs { override val group get() = label }
     /** An action in Headcount: [icon] names its family, [subject] what it is about, [gist] its first words. */
@@ -40,6 +40,7 @@ private val HEADCOUNT = Regex("^(?:mcp__)?(?:harness|headcount)(?:__\\.|__|\\.)(
 // A name with none of that in front is still Headcount's when it starts as its actions do.
 private val BARE = Regex("^(?:ticket|item|review|land|conv|broadcast|ask|decision|inbox|kb|context|vault|pr|forge|worktree|staff|session|sessions|position|seat|project|status|rest|subscribe|unsubscribe|subscriptions|whoami|who_knows|org_chart|search|escalate|handover|record|events|link|milestone|expertise|tags|template|account)(?:_[a-z_]+)?$")
 private val SHELL = Regex("^(?:bash|powershell|pwsh|shell|shell_command|local_shell|exec_command|container\\.exec|functions\\.(?:shell|exec_command))$", RegexOption.IGNORE_CASE)
+private val POWERSHELL = Regex("powershell|pwsh", RegexOption.IGNORE_CASE)
 private val FILE = mapOf("read" to "Read", "write" to "Write", "edit" to "Edit", "multiedit" to "Edit", "notebookedit" to "Edit", "view" to "Read", "read_file" to "Read", "write_file" to "Write", "replace" to "Edit")
 
 private val NOUN = mapOf("ticket" to "ticket", "item" to "ticket item", "review" to "review", "land" to "landing", "conv" to "chat", "kb" to "article", "context" to "memory", "vault" to "vault item",
@@ -169,7 +170,8 @@ fun stepOf(name: String, input: String): StepIs {
         val parts = (given as? JsonArray)?.map(::about)
         // A program asked to run one line of a shell gives the shell, a switch, then the line.
         val command = if (parts != null) (if (parts.size >= 3 && parts[parts.size - 2].startsWith("-")) parts.last() else parts.joinToString(" ")) else if (args != null) given?.let(::about).orEmpty() else input
-        return StepIs.Shell(args?.get("description")?.words().orEmpty(), command.trim())
+        val language = if (POWERSHELL.containsMatchIn(name) || POWERSHELL.containsMatchIn(parts?.firstOrNull().orEmpty())) "powershell" else "bash"
+        return StepIs.Shell(args?.get("description")?.words().orEmpty(), command.trim(), language)
     }
     val file = FILE[name.lowercase().removePrefix("functions.")]
     if (file != null) {
@@ -184,4 +186,58 @@ fun stepOf(name: String, input: String): StepIs {
     val tool = MCP.find(name)
     return StepIs.Tool(tool?.groupValues?.get(2) ?: name, if (tool != null) "${tool.groupValues[2].replace('_', ' ')} · ${tool.groupValues[1].replace('_', ' ')}" else name,
         firstLine(if (args != null) args.values.firstNotNullOfOrNull { it.words() } ?: input else input), args?.entries?.map { StepField(it.key, shown(it.value)) })
+}
+
+/** What a part of a command is, for the colour it is given. */
+enum class ShellPart { Plain, Command, Text, Variable, Flag, Operator, Comment }
+
+/** One part of a command as written, with what it is. */
+data class ShellToken(val text: String, val part: ShellPart)
+
+private val SHELL_WORD = Regex("""\s*(?:#[^\n]*|"(?:\\.|[^"\\])*"?|'[^']*'?|\$\{[^}]*\}|\$[\w?!@*#]+|\$\(|&&|\|\||[|;]|\d?>>?(?:&\d)?|<<-?\s*['"]?\w+['"]?|(?<=\s|^)--?[A-Za-z][\w-]*|[^\s"'$|;&<>()]+|.)""")
+private val SHELL_OPERATOR = Regex("""&&|\|\||[|;]|\d?>>?(?:&\d)?|<<.*""")
+private val SHELL_STAGE = Regex("""&&|\|\||[|;]""")
+private val SHELL_FLAG = Regex("""^--?[A-Za-z]""")
+private val SHELL_PROGRAM = Regex("""[\w./\\~:-]+""")
+private val SHELL_SET = Regex("""^\w+=""")
+private val SHELL_GOES_ON = Regex("""[\\`]\s*$""")
+
+/**
+ * A command cut into its parts for colouring, with no character lost: a comment, a string, a variable, an operator,
+ * a flag, the program a line or a stage of a pipe starts with, and the rest. [language] is "bash" or "powershell".
+ */
+fun shellTokens(command: String, language: String = "bash"): List<ShellToken> {
+    val out = mutableListOf<ShellToken>()
+    // Whether the next word is where a program would stand: at the start, after a pipe or a joining mark, or on a new line.
+    var starts = true
+    var at = 0
+    while (at < command.length) {
+        val match = SHELL_WORD.find(command, at)?.takeIf { it.range.first == at } ?: break
+        at = match.range.last + 1
+        val word = match.value.trimStart()
+        val space = match.value.dropLast(word.length)
+        if (space.isNotEmpty()) {
+            // A line that ends in a backslash, or a backtick in PowerShell, goes on in the next.
+            if ('\n' in space && !SHELL_GOES_ON.containsMatchIn(out.lastOrNull()?.text.orEmpty())) starts = true
+            out += ShellToken(space, ShellPart.Plain)
+        }
+        if (word.isEmpty()) continue
+        val last = out.lastOrNull()
+        val sets = SHELL_SET.containsMatchIn(word)
+        val part = when {
+            word[0] == '#' && (language == "powershell" || last == null || last.text.last().isWhitespace() || last.part == ShellPart.Operator) -> ShellPart.Comment
+            word[0] == '"' || word[0] == '\'' -> ShellPart.Text
+            word[0] == '$' -> ShellPart.Variable
+            SHELL_OPERATOR.matches(word) -> ShellPart.Operator
+            SHELL_FLAG.containsMatchIn(word) && !starts -> ShellPart.Flag
+            starts && SHELL_PROGRAM.matches(word) && !sets -> ShellPart.Command
+            else -> ShellPart.Plain
+        }
+        out += ShellToken(word, part)
+        if (part == ShellPart.Operator && SHELL_STAGE.matches(word)) starts = true
+        // A variable set before the program leaves the program still to come.
+        else if (part != ShellPart.Comment && !(sets && starts)) starts = false
+    }
+    if (at < command.length) out += ShellToken(command.substring(at), ShellPart.Plain)
+    return out
 }
