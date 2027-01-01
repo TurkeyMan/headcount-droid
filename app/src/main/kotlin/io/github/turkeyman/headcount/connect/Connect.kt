@@ -36,6 +36,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.turkeyman.headcount.core.model.Tone
 import io.github.turkeyman.headcount.AppModel
+import io.github.turkeyman.headcount.core.serve.NewCompany
+import io.github.turkeyman.headcount.shell.NewCompanyScreen
 import io.github.turkeyman.headcount.theme.Dim
 import io.github.turkeyman.headcount.theme.Hc
 import io.github.turkeyman.headcount.ui.Button
@@ -58,6 +60,12 @@ fun ConnectScreen(model: AppModel) {
     var password by rememberSaveable { mutableStateOf("") }
     var remember by rememberSaveable { mutableStateOf(false) }
     val serve = model.serve
+    // The form that adds a first company stands in place of this screen while it is open.
+    var adding by remember { mutableStateOf<NewCompany?>(null) }
+    adding?.let { form ->
+        NewCompanyScreen(form, onMade = { made -> adding = null; scope.launch { model.openMade(made) } }) { adding = null }
+        return
+    }
 
     Column(Modifier.fillMaxSize().background(c.panel).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime)).verticalScroll(rememberScrollState()).padding(Dim.pad),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -79,7 +87,13 @@ fun ConnectScreen(model: AppModel) {
                 T("SIGNED IN", style = Hc.type.heading, color = c.ink3)
                 T(serve.origin, style = Hc.type.mono)
                 T("Account ${serve.user}", style = Hc.type.small, color = c.ink2)
-                if (serve.companies.isEmpty()) Button("Open the company", Modifier.fillMaxWidth(), enabled = !model.busy) { scope.launch { model.openCompany(null) } }
+                // No company of this server is theirs: they are told so, and not shown into a workspace with nothing in it.
+                if (serve.companies.isEmpty()) {
+                    T(NewCompany.NONE, style = Hc.type.strong)
+                    T(NewCompany.none(serve.origin, serve.mayAdd), style = Hc.type.small, color = c.ink2, lines = 8)
+                    if (serve.mayAdd) Button("Add a company", Modifier.fillMaxWidth(), primary = true, enabled = !model.busy) { adding = model.firstCompany() }
+                    Button(if (model.busy) "Looking…" else "Try again", Modifier.fillMaxWidth(), primary = !serve.mayAdd, enabled = !model.busy) { scope.launch { model.tryAgain() } }
+                }
                 serve.companies.forEach { entry -> Button("Open ${entry.name}", Modifier.fillMaxWidth(), enabled = !model.busy) { scope.launch { model.openCompany(entry) } } }
                 Button("Sign out", Modifier.fillMaxWidth(), enabled = !model.busy) { scope.launch { model.signOut() } }
                 // Going to another Serve leaves this sign-in as it is, to come back to.

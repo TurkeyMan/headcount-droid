@@ -39,12 +39,15 @@ import java.util.concurrent.TimeUnit
  * has got. The interface draws from this and calls it; the work itself is the core's.
  */
 class AppModel(application: Application) : AndroidViewModel(application) {
-    private companion object { const val ONLY = "-" }
     /** How far connecting to a Serve has got. */
     sealed interface Serve {
         data object None : Serve
         data class Found(val origin: String) : Serve
-        data class SignedIn(val origin: String, val user: String, val companies: List<CompanyEntry>) : Serve
+        /**
+         * [companies] are those the person may open. With none, [mayAdd] is whether they may add one to the server, and
+         * [username] what they sign in with, to be called by in it.
+         */
+        data class SignedIn(val origin: String, val user: String, val companies: List<CompanyEntry>, val mayAdd: Boolean = false, val username: String = "") : Serve
     }
 
     private val preferences = application.getSharedPreferences("app", Context.MODE_PRIVATE)
@@ -93,8 +96,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     fun leaveCompany() { mayAddCompany = false; company = null; live?.cancel(); live = null; preferences.edit().putBoolean("sample", false).remove("company").apply() }
 
-    /** Opens a company of the Serve signed in to; null is a Serve with one unregistered company. */
-    suspend fun openCompany(entry: CompanyEntry?) = attempt { open(entry) }
+    /** Opens a company of the Serve signed in to. */
+    suspend fun openCompany(entry: CompanyEntry) = attempt { open(entry) }
 
     /** The id of the company of a Serve that is open, to tell it from the others. */
     private var openId by mutableStateOf<String?>(null)
@@ -110,6 +113,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** The form that adds a company to the Serve, for the person as they are called in the company that is open. */
     fun newCompany(): NewCompany? = client?.let { of -> company?.takeIf { !it.isSample }?.let { NewCompany(companies(of), it.me.handle) } }
 
+    /** The form that adds a company for someone signed in who has none yet, and is its first person. */
+    fun firstCompany(): NewCompany? = client?.let { of -> (serve as? Serve.SignedIn)?.let { NewCompany(companies(of), it.username, first = true) } }
+
+    /** Reads again what the signed-in person may open: they may have been given a company meanwhile. */
+    suspend fun tryAgain() = attempt { session?.let { arrive(it) } }
+
     /** Opens a company that was added: it is among those the person may open from now on. */
     suspend fun openMade(made: NewCompany.Made) {
         (serve as? Serve.SignedIn)?.let { serve = it.copy(companies = made.companies) }
@@ -119,27 +128,26 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Leaves the company that is open for another. The one left stays open until the other has been read, so a failure leaves things as they were. */
     suspend fun switchTo(entry: CompanyEntry) = attempt { val was = live; open(entry); was?.cancel() }
 
-    private suspend fun open(entry: CompanyEntry?) {
+    private suspend fun open(entry: CompanyEntry) {
         val scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
         val held = session ?: throw SignInRequired()
         // What the reader has read is kept apart for each Serve, account and company.
-        val key = "read:${held.origin}:${(serve as? Serve.SignedIn)?.user}:${entry?.id ?: ONLY}"
+        val key = "read:${held.origin}:${(serve as? Serve.SignedIn)?.user}:${entry.id}"
         val notes = object : Notebook {
             override fun read() = preferences.getString(key, null)
             override fun write(text: String) { preferences.edit().putString(key, text).apply() }
         }
-        val typed = "unsent:${held.origin}:${(serve as? Serve.SignedIn)?.user}:${entry?.id ?: ONLY}"
+        val typed = "unsent:${held.origin}:${(serve as? Serve.SignedIn)?.user}:${entry.id}"
         val opened = try { LiveCompany.open(client ?: throw SignInRequired(), entry, scope, notes = notes) } catch (e: Exception) { scope.cancel(); throw e }
         // Unsent text is kept apart in the same way, and is read before the company shows.
         unsent = unsentAt(typed)
         company = opened
         live = scope
-        openId = entry?.id
+        openId = entry.id
         // Whether another company can be added is asked as one opens, so that the settings know when they are opened.
-        // A Serve with one unregistered company has no others to add to.
         mayAddCompany = false
-        if (entry != null) client?.let { of -> scope.launch { mayAddCompany = companies(of).mayAdd() } }
-        preferences.edit().putBoolean("sample", false).putString("company", entry?.id ?: ONLY).apply()
+        client?.let { of -> scope.launch { mayAddCompany = companies(of).mayAdd() } }
+        preferences.edit().putBoolean("sample", false).putString("company", entry.id).apply()
     }
 
     fun forgetServe() { session = null; client = null; serve = Serve.None; error = null; if (company?.isSample == false) leaveCompany() }
@@ -176,7 +184,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val signed = signedIn(held)
         serve = signed
         preferences.getString("company", null)?.let { was ->
-            if (company == null && (was == ONLY || signed.companies.any { it.id == was })) open(signed.companies.firstOrNull { it.id == was })
+            if (company == null) signed.companies.firstOrNull { it.id == was }?.let { open(it) }
         }
     }
 
@@ -210,7 +218,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private suspend fun signedIn(session: ServeSession): Serve.SignedIn {
         val client = ServeClient(session)
         this.client = client
-        return Serve.SignedIn(session.origin, client.user(), client.companies())
+        val user = client.user()
+        val may = client.companies()
+        // One with no company is told so, and whether they may add one: see the connect screen.
+        val mayAdd = may.isEmpty() && companies(client).mayAdd()
+        return Serve.SignedIn(session.origin, user, may, mayAdd, if (mayAdd) client.username() else "")
     }
 
     /** Runs one thing asked for, showing that it is under way and, if it fails, why. True when it worked. */

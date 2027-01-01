@@ -63,6 +63,31 @@ class NewCompanyTest {
         assertEquals(emptyList<Pair<String, String>>(), asked.toList())
     }
 
+    @Test fun `one who has no company yet is told so, and can add the first`() = runBlocking {
+        assertEquals("No company yet", NewCompany.NONE)
+        assertEquals("You are signed in to serve.example, but have not been given a company there. Ask an administrator of the server for one.", NewCompany.none("serve.example", mayAdd = false))
+        assertEquals("You are signed in to serve.example, but work in none of its companies. Add one of your own, or have another administrator give you one.", NewCompany.none("serve.example", mayAdd = true))
+        // None is an answer, unlike a list that cannot be read: there is something to tell a lost answer by.
+        held.clear()
+        val form = NewCompany(companies(), "grace", first = true)
+        assertEquals("What its agents call you.", form.handleHelp)
+        assertEquals("What its agents call you, as @ada here.", NewCompany(companies(), "ada").handleHelp)
+        assertEquals(NewCompany.Made(listOf(CompanyEntry("c2", "Globex")), CompanyEntry("c2", "Globex")), form.add("Globex", "grace"))
+        assertEquals(listOf("/api/serve/admin/companies" to """{"name":"Globex","handle":"grace"}"""), asked.toList())
+        // A lost answer is told against none: what is there afterwards is the new one.
+        held.clear(); asked.clear()
+        making = { held += CompanyEntry("c9", "Initech"); throw ServeUnavailable("Could not reach Serve.") }
+        val lost = NewCompany(companies(), "grace", first = true)
+        assertNull(lost.add("Initech", "grace"))
+        assertEquals(listOf("Open Initech" to NewCompany.Made(listOf(CompanyEntry("c9", "Initech")), CompanyEntry("c9", "Initech"))), lost.state.value.found)
+        // The list cannot be read after it was made: it is opened all the same.
+        held.clear()
+        var reads = 0
+        listing = { if (reads++ == 0) emptyList() else throw ServeUnavailable("Could not reach Serve.") }
+        making = { """{"id":"c4"}""" }
+        assertEquals(NewCompany.Made(listOf(CompanyEntry("c4", "Hooli")), CompanyEntry("c4", "Hooli")), NewCompany(companies(), "grace", first = true).add("Hooli", "grace"))
+    }
+
     @Test fun `what the server refuses is said as it says it, and can be asked again`() = runBlocking {
         making = { throw ServeRefused("There is a company of that name already.", 409) }
         val form = NewCompany(companies(), "ada")

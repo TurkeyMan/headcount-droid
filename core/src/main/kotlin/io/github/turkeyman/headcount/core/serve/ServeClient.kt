@@ -1,16 +1,16 @@
 package io.github.turkeyman.headcount.core.serve
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.long
 
 @Serializable
 data class CompanyEntry(val id: String, val name: String)
-
-@Serializable
-private data class Registry(val companies: List<CompanyEntry> = emptyList())
 
 /** Serve carried out the request and refused it, with its reason in words. [code] is its name for the reason, where it gives one. */
 class ServeRefused(message: String, val status: Int, val code: String? = null) : Exception(message)
@@ -37,8 +37,20 @@ class ServeClient(private val session: ServeSession) {
         return id.long.toString().also { user = it }
     }
 
-    /** The companies this person may open. */
-    suspend fun companies(): List<CompanyEntry> = json.decodeFromString<Registry>(send("/api/company-registry", null)).companies
+    /**
+     * The companies this person may open. None is an answer: they have no company here. Where the server did not give
+     * the list, [ServeUnavailable] is thrown: that is not read as none.
+     */
+    suspend fun companies(): List<CompanyEntry> {
+        val said = send("/api/company-registry", null)
+        return try { json.decodeFromJsonElement<List<CompanyEntry>>((json.parseToJsonElement(said) as JsonObject).getValue("companies") as JsonArray) }
+            catch (e: CancellationException) { throw e } catch (_: Exception) { throw ServeUnavailable("The server did not say which companies you may open.") }
+    }
+
+    /** What this person signs in with, or "" where the server does not say. */
+    suspend fun username(): String = try {
+        session.call("/api/auth/me").takeIf { it.ok }?.let { ((json.parseToJsonElement(it.body) as? JsonObject)?.get("username") as? JsonPrimitive)?.takeIf { name -> name.isString }?.content }.orEmpty()
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
 
     /**
      * Asks Serve itself, for what belongs to the person or to the server and not to one company: a GET of [path]
