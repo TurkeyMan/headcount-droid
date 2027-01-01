@@ -178,6 +178,24 @@ class ServeSessionTest {
         assertEquals(listOf(false, false, null, before.first + 1, before.second + 1), listOf(next.signedIn, next.strayed, store.load(origin), signedOut, server.requestCount))
     }
 
+    @Test fun `what the device keeps is named by server, person and company, and by address only where the server cannot say`() {
+        val here = "https://one.example"
+        val acme = CompanyEntry("acme", "Acme", "u-1")
+        // Two servers with the same account and company IDs are two places; the same server at another address is one.
+        assertEquals("server:s-1:7:u-1", KeptFor.key(here, "s-1", "7", acme))
+        assertEquals(KeptFor.key(here, "s-1", "7", acme), KeptFor.key("https://alias.example:4780", "s-1", "7", acme))
+        val places = listOf(KeptFor.key(here, "s-1", "7", acme), KeptFor.key(here, "s-2", "7", acme), KeptFor.key(here, "s-1", "8", acme), KeptFor.key(here, "s-1", "7", CompanyEntry("acme", "Acme", "u-2")))
+        assertEquals(4, places.toSet().size)
+        // A company renamed, or given another ID, is still the same one.
+        assertEquals(places[0], KeptFor.key(here, "s-1", "7", CompanyEntry("acme-ltd", "Acme Ltd", "u-1")))
+        // A server too old to say is named as before. What was kept so is not what is kept once it says which it is.
+        val old = KeptFor.key(here, null, "7", CompanyEntry("acme", "Acme"))
+        assertEquals("https://one.example:7:acme", old)
+        assertEquals(old, KeptFor.key(here, "s-1", "7", CompanyEntry("acme", "Acme")))
+        assertEquals(old, KeptFor.key(here, null, "7", acme))
+        assertFalse(old in places)
+    }
+
     @Test fun `asking to be remembered where no one is still signs in, for this run only, and a sign-in can be let go of unasked`() = runBlocking {
         server.enqueue(ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}"""))
         val session = session()

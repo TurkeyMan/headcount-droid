@@ -17,6 +17,7 @@ import io.github.turkeyman.headcount.core.FolderShelf
 import io.github.turkeyman.headcount.core.Unsent
 import io.github.turkeyman.headcount.core.sample.SampleCompany
 import io.github.turkeyman.headcount.core.serve.CompanyEntry
+import io.github.turkeyman.headcount.core.serve.KeptFor
 import io.github.turkeyman.headcount.core.serve.NewCompany
 import io.github.turkeyman.headcount.core.serve.ServerCompanies
 import io.github.turkeyman.headcount.core.serve.ServeAddress
@@ -131,14 +132,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private suspend fun open(entry: CompanyEntry) {
         val scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
         val held = session ?: throw SignInRequired()
-        // What the reader has read is kept apart for each Serve, account and company.
-        val key = "read:${held.origin}:${(serve as? Serve.SignedIn)?.user}:${entry.id}"
+        val of = client ?: throw SignInRequired()
+        // What the reader has read is kept apart for each server, account and company.
+        val whose = KeptFor.key(held.origin, of.server()?.id, of.user(), entry)
+        val key = "read:$whose"
         val notes = object : Notebook {
             override fun read() = preferences.getString(key, null)
             override fun write(text: String) { preferences.edit().putString(key, text).apply() }
         }
-        val typed = "unsent:${held.origin}:${(serve as? Serve.SignedIn)?.user}:${entry.id}"
-        val opened = try { LiveCompany.open(client ?: throw SignInRequired(), entry, scope, notes = notes) } catch (e: Exception) { scope.cancel(); throw e }
+        val typed = "unsent:$whose"
+        val opened = try { LiveCompany.open(of, entry, scope, notes = notes) } catch (e: Exception) { scope.cancel(); throw e }
         // Unsent text is kept apart in the same way, and is read before the company shows.
         unsent = unsentAt(typed)
         company = opened
