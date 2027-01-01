@@ -252,7 +252,7 @@ private fun PersonRow(now: Snapshot, row: TeamRow, workspace: Workspace, isFolde
     val p = row.person
     val c = Hc.colors
     val waiting = now.waitingFrom(p.handle)
-    val hand = p.tickets.map { it to Address.ticket(it) } + p.prs.map { "#$it" to Address.pull(it) }
+    val hand = p.tickets.map { it to Address.ticket(it) } + p.prs.map { now.pullCalled(it) to Address.pull(it) }
     ListRow(Address.chatWith(p.handle), p.name, workspace, detail = p.doing ?: p.role, detailTone = p.state.tone,
         startPad = Dim.pad + INDENT * minOf(row.depth, MAX_DEPTH),
         lead = { Avatar(p, now.warmthOf(p)) },

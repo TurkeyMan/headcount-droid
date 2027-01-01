@@ -14,6 +14,7 @@ import io.github.turkeyman.headcount.core.model.Warmth
 import io.github.turkeyman.headcount.core.model.effortNote
 import io.github.turkeyman.headcount.core.model.modelStrength
 import io.github.turkeyman.headcount.core.model.splitReferences
+import io.github.turkeyman.headcount.core.model.standing
 import io.github.turkeyman.headcount.core.sample.SampleCompany
 import io.github.turkeyman.headcount.core.model.AgentState
 import io.github.turkeyman.headcount.core.serve.ServeAddress
@@ -48,6 +49,18 @@ class ModelTest {
         assertEquals("T-425", now.describe(Address.ticket("T-425")).short)
         assertEquals("#186", now.describe(Address.pull("186")).short)
         assertNull(now.describe(Address("ticket/T-9999")).kind)
+    }
+
+    @Test fun `the sample company tells of a pull request as a server would`() = kotlinx.coroutines.runBlocking {
+        val company = SampleCompany()
+        val now = company.snapshot.value
+        // Written as "#186" in text it is the one pull request of that number; one in hand is called as the server calls it.
+        assertEquals("northwind/headcount#186", now.pullOf("186")?.id)
+        assertEquals(listOf("#186"), now.person("ada")!!.prs.map(now::pullCalled))
+        assertEquals(listOf("northwind/headcount#186"), company.ticket("T-431")!!.prs)
+        val open = company.readPull("northwind/headcount#186")
+        assertEquals(listOf("open", "No conflicts with main.", "asked for changes"), listOf(open.state, open.standing("open"), open.talk!!.reviews.single().verdict))
+        assertEquals("Merged 3 h ago by riley-example.", company.readPull("northwind/headcount#7").standing("merged"))
     }
 
     @Test fun `the sample company takes an agent from the form, into a new job or one there is, and refuses a name that is taken`() = kotlinx.coroutines.runBlocking {

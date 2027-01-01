@@ -87,6 +87,11 @@ import io.github.turkeyman.headcount.core.model.Person
 import io.github.turkeyman.headcount.core.model.PersonKind
 import io.github.turkeyman.headcount.core.model.ProviderStop
 import io.github.turkeyman.headcount.core.model.Pull
+import io.github.turkeyman.headcount.core.model.PullAbout
+import io.github.turkeyman.headcount.core.model.PullCheck
+import io.github.turkeyman.headcount.core.model.PullSaid
+import io.github.turkeyman.headcount.core.model.PullTalk
+import io.github.turkeyman.headcount.core.model.PullTold
 import io.github.turkeyman.headcount.core.model.Snapshot
 import io.github.turkeyman.headcount.core.model.TicketDetail
 import io.github.turkeyman.headcount.core.model.TicketItem
@@ -379,6 +384,21 @@ class SampleCompany : Company {
     override suspend fun articleVersions(slug: String): List<ArticleVersion> {
         val now = article(slug) ?: throw ServeRefused("No such article.", 200)
         return (earlier[slug].orEmpty() + now).map { ArticleVersion(it.version ?: 1, it.by, it.summary.updated, it.version?.let { v -> lines[slug]?.get(v) }.orEmpty()) }.sortedByDescending { it.version }
+    }
+
+    /** What a server tells of a pull request when its view opens, made up. */
+    override suspend fun readPull(id: String, again: Boolean): PullTold {
+        val pull = state.value.pullOf(id) ?: throw IllegalArgumentException("This pull request is not known here.")
+        val merged = pull.state == "merged"
+        val site = "https://github.com/northwind/headcount"
+        return PullTold(pull.state,
+            PullAbout(pull.title, "ada-example", "Makes the sample change.\n\n- The first part of it\n- The second part, with `code` in it\n\nNothing here is real.", "ada/sample-change", "main", if (merged) null else false,
+                2, 14, 320, 1180, listOf("client"), if (merged) emptyList() else listOf("quinn-example"), "3 h ago".takeIf { merged }, if (merged) "riley-example" else ""),
+            listOf(PullCheck("CI", "passed", "$site/actions/runs/1"), PullCheck("Installers", if (merged) "passed" else "running", "$site/actions/runs/2")),
+            PullTalk(listOf(PullSaid("quinn-example", if (merged) "Good to go." else "One thing before this goes in, on the line I marked.", "5 h ago", pull.url, false, verdict = if (merged) "approved" else "asked for changes")),
+                listOf(PullSaid("quinn-example", "This name says what it was, not what it is.", "5 h ago", pull.url, false, where = "src/app/main.js:42", settled = true),
+                    PullSaid("ada-example", "Rebased over main.", "4 h ago", pull.url, true))),
+            read = "just now")
     }
 
     override suspend fun article(slug: String, version: Int?): Article? = if (version != null) (earlier[slug].orEmpty() + listOfNotNull(latest(slug))).firstOrNull { it.version == version } else latest(slug)
@@ -752,7 +772,7 @@ class SampleCompany : Company {
 private fun agent(handle: String, name: String, role: String, state: AgentState, reportsTo: String, account: String, model: String, effort: Effort, doing: String,
                   tickets: List<String> = emptyList(), prs: List<String> = emptyList(), unread: Int = 0, warmth: Warmth? = null) =
     // Coders and reviewers are workers from a pool; the rest hold standing roles. Those at work have a live session.
-    Person(handle, name, role, PersonKind.Agent, state, reportsTo, unread, account, model, effort, doing, tickets, prs, warmth,
+    Person(handle, name, role, PersonKind.Agent, state, reportsTo, unread, account, model, effort, doing, tickets, prs.map(::pullOfSample), warmth,
         pool = role.lowercase().takeIf { it == "coder" || it == "reviewer" }, live = state == AgentState.Working || state == AgentState.NeedsInput)
 
 private const val WORK = "Claude Max · work"
@@ -798,10 +818,13 @@ private fun crowd(): List<Person> {
     }
 }
 
-private fun pulls(): List<Pull> = (0 until 18).filter { it % 4 == 1 }.map { Pull("${190 + it}", "Sample change ${it + 1}", "T-${441 + it}", "in review", "ada") } + listOf(
-    Pull("186", "Sign in from a separately hosted client", "T-431", "in review", "ada"),
-    Pull("7", "Complete the client core", "T-428", "merged", "steve"),
-    Pull("9", "Frame of the new interface", "T-428", "draft", "steve"),
+/** What a pull request of the sample company is known by, from its number. */
+private fun pullOfSample(number: String) = "northwind/headcount#$number"
+private fun pull(number: String, title: String, ticket: String, state: String) = Pull(pullOfSample(number), "https://github.com/northwind/headcount/pull/$number", "#$number", title, state, ticket)
+private fun pulls(): List<Pull> = (0 until 18).filter { it % 4 == 1 }.map { pull("${190 + it}", "Sample change ${it + 1}", "T-${441 + it}", "open") } + listOf(
+    pull("186", "Sign in from a separately hosted client", "T-431", "open"),
+    pull("7", "Complete the client core", "T-428", "merged"),
+    pull("9", "Frame of the new interface", "T-428", "draft"),
 )
 
 private val MODELS = listOf(
@@ -931,7 +954,7 @@ private fun detailOf(t: TicketSummary): TicketDetail {
             TicketItem(ItemKind.Check, "Full suite passes on the final head", if (t.status == "done") ItemState.Done else ItemState.Open),
             TicketItem(ItemKind.Check, "CI passes on the pull request", if (t.status == "done") ItemState.Done else ItemState.Open),
         ).mapIndexed { at, item -> item.copy(id = (at + 1).toString()) },
-        prs = when (t.id) { "T-431" -> listOf("186"); "T-428" -> listOf("7", "9"); else -> emptyList() },
+        prs = when (t.id) { "T-431" -> listOf("186"); "T-428" -> listOf("7", "9"); else -> emptyList() }.map(::pullOfSample),
         dependsOn = when (t.id) { "T-431" -> listOf("T-425"); "T-433" -> listOf("T-428"); else -> emptyList() },
         waiting = when (t.id) {
             "T-425" -> Address.decision("D-14") to "Riley is waiting on your decision about replay depth."

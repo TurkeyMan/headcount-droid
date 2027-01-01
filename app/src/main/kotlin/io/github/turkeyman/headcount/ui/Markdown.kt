@@ -71,11 +71,11 @@ import kotlinx.coroutines.withContext
  * Markdown as written in messages, tickets and articles. A reference to something in the company opens it here;
  * a web address opens in the browser. Code and tables wider than the screen scroll sideways by themselves.
  * Attached images are drawn small where [image] can fetch them, side by side when several follow one another, and
- * named where it cannot; a tap on one calls [onImage].
+ * named where it cannot; a tap on one calls [onImage]. A web address [web] does not allow stays as plain words.
  */
 @Composable
 fun Markdown(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modifier, style: TextStyle = Hc.type.body, color: Color = Hc.colors.ink,
-    image: (suspend (String) -> ByteArray?)? = null, onImage: ((String) -> Unit)? = null, linked: Boolean = true, gone: Int = -1, find: String? = null) {
+    image: (suspend (String) -> ByteArray?)? = null, onImage: ((String) -> Unit)? = null, linked: Boolean = true, gone: Int = -1, find: String? = null, web: (String) -> Boolean = { true }) {
     val c = Hc.colors
     val blocks = remember(text) { parseMarkdown(text) }
     val link = TextLinkStyles(SpanStyle(color = c.accent, fontWeight = FontWeight.SemiBold))
@@ -98,7 +98,7 @@ fun Markdown(text: String, onOpen: (Address) -> Unit, modifier: Modifier = Modif
                 val address = span.address.takeIf { linked }
                 when {
                     address != null -> withLink(LinkAnnotation.Clickable(address.key, link) { onOpen(address) }) { append(span.text) }
-                    span.link != null -> withLink(LinkAnnotation.Url(span.link!!, link)) { append(span.text) }
+                    span.link != null && web(span.link!!) -> withLink(LinkAnnotation.Url(span.link!!, link)) { append(span.text) }
                     else -> append(span.text)
                 }
             }

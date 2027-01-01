@@ -75,6 +75,10 @@ import io.github.turkeyman.headcount.core.model.modelStrength
 import io.github.turkeyman.headcount.core.model.PersonKind
 import io.github.turkeyman.headcount.core.model.stopOf
 import io.github.turkeyman.headcount.core.model.Pull
+import io.github.turkeyman.headcount.core.model.PullTold
+import io.github.turkeyman.headcount.core.model.pullId
+import io.github.turkeyman.headcount.core.model.pullLabel
+import io.github.turkeyman.headcount.core.model.pullNamed
 import io.github.turkeyman.headcount.core.model.Snapshot
 import io.github.turkeyman.headcount.core.model.TicketDetail
 import io.github.turkeyman.headcount.core.model.TicketItem
@@ -87,6 +91,8 @@ import io.github.turkeyman.headcount.core.lookFurther
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -218,7 +224,8 @@ class LiveCompany private constructor(
             met = kept.met.values.filter { one -> chats.none { it.id == one.id } },
             tickets = tickets,
             articles = kept.articles,
-            pulls = state.list("staff").flatMap { s -> s.list("pr_links").map { Pull(it.text("number"), it.textOrNull("label") ?: "#${it.text("number")}", s.textOrNull("ticket"), it.text("state"), s.text("handle")) } }.distinctBy { it.id },
+            // Each with how long ago GitHub was last read of its state, which is kept as the moment it was.
+            pulls = synchronized(kept.pulls) { kept.pulls.values.toList() }.map { it.copy(read = it.read?.let(::ago)) },
             accounts = accounts,
             retired = state.list("staff").filter { it.text("status") == "retired" && it.text("kind") != "human" }
                 .sortedWith(compareByDescending<JsonObject> { it.text("finished_at") }.thenByDescending { it.text("handle") })
@@ -311,7 +318,9 @@ class LiveCompany private constructor(
                 model = model?.textOrNull("name"),
                 doing = (s["start_error"] as? JsonObject)?.textOrNull("reason") ?: stop?.says ?: full?.takeIf { !human && s.text("state") == "queued" }?.let { "Waiting for a free place ($it)" } ?: s.textOrNull("now") ?: s.textOrNull("ticket_title"),
                 tickets = listOfNotNull(s.textOrNull("ticket")),
-                prs = s.list("pr_links").map { it.text("number") },
+                prs = s.list("pr_links").map { link ->
+                    pullFrom(link.textOrNull("url"), link.text("number"), link.textOrNull("label"), null, if (link.flag("stale")) "unknown" else link.textOrNull("state"), s.textOrNull("ticket"), link.value("age_seconds")?.content?.toDoubleOrNull())
+                },
                 warmth = (s["warmth"] as? JsonObject)?.let {
                     when (it.text("state")) { "warm" -> Warmth.Warm; "cold" -> Warmth.Cold; "none" -> Warmth.None; "unknown" -> Warmth.Unknown; else -> Warmth.Unsure }
                 },
@@ -786,6 +795,53 @@ class LiveCompany private constructor(
         val why = mapOf("decision" to "to decide", "assistance" to "to help with", "review" to "reviewing", "signoff" to "to sign off", "worker" to "working on", "question" to "to reply in")[wait.text("why")].orEmpty()
         return address to listOf("@$assignee is waiting on", wait.text("who"), why, wait.text("ref") + (wait.textOrNull("title")?.let { ": $it" } ?: "")).filter { it.isNotBlank() }.joinToString(" ")
     }
+    /**
+     * Notes a pull request the server named, and gives what it is known by here. What that place did not tell of it
+     * stays as it was known before, and a title GitHub itself gave stays over one a ticket noted. A server from before
+     * it told the address names it by [number] alone. [age] is how many seconds ago GitHub was read of its state.
+     */
+    private fun pullFrom(url: String?, number: String, label: String?, title: String?, state: String?, ticket: String?, age: Double?): String = synchronized(kept.pulls) {
+        val id = url?.let(::pullId) ?: number
+        val before = kept.pulls[id]
+        kept.pulls[id] = Pull(id, url ?: before?.url, label ?: before?.label ?: pullLabel(id), if (before?.titled == true) before.title else title ?: before?.title.orEmpty(), state ?: before?.state ?: "unknown",
+            ticket ?: before?.ticket, if (age == null) before?.read else now().minusMillis((age * 1000).toLong()).toString(), before?.titled ?: false)
+        id
+    }
+
+    override suspend fun readPull(id: String, again: Boolean): PullTold {
+        val known = synchronized(kept.pulls) { kept.pulls[id] ?: (pullNamed(id) ?: throw ServeUnavailable("This pull request is not known here.")).also { kept.pulls[id] = it } }
+        // One opened while another still waits for GitHub waits with it, and is told what that one was.
+        val (told, at) = synchronized(kept.pullsAsked) { kept.pullsAsked.getOrPut(id) { Mutex() } }.withLock {
+            val last = synchronized(kept.pullsRead) { kept.pullsRead[id] }
+            if (last != null && !again && now().toEpochMilli() - last.second < PULL_MS) last
+            else (askPull(known) to now().toEpochMilli()).also { synchronized(kept.pullsRead) { kept.pullsRead[id] = it } }
+        }
+        return told.copy(read = if (told.state != null) ago(Instant.ofEpochMilli(at).toString()) else synchronized(kept.pulls) { kept.pulls[id]?.read }?.let(::ago))
+    }
+
+    private suspend fun askPull(known: Pull): PullTold {
+        val url = known.url ?: throw ServeUnavailable("The server did not say where this pull request is.")
+        val pr = buildJsonObject { put("pr", url) }
+        // A server from before it could be asked such a thing has no answer to give: that is nothing told, not a refusal.
+        suspend fun part(ask: suspend () -> JsonElement): PullAnswer? = try { answered(ask()) } catch (e: CancellationException) { throw e } catch (e: Exception) { if (lacksPulls(e)) null else PullAnswer.Refused(e.message ?: "no answer") }
+        suspend fun github(tool: String, args: JsonObject) = part { followed(client.query(id, tool, args)) { operation -> client.query(id, "forge_artifact_status", buildJsonObject { put("operation", operation) }) } }
+        val told = coroutineScope {
+            val about = async { github("pr_get", pr) }
+            val checks = async { github("forge_ci_runs", buildJsonObject { put("url", url) }) }
+            val talk = async { part { client.query(id, "pr_comments", pr) } }
+            pullTold(about.await(), checks.await(), talk.await(), ::ago)
+        }
+        // Where GitHub's own title was not told, the ticket it belongs to may have noted one.
+        val noted = if (told.about?.title.isNullOrEmpty() && known.title.isEmpty() && known.ticket != null)
+            try { ticket(known.ticket)?.code?.firstOrNull { it.pull?.let(::pullId) == known.id }?.title } catch (e: CancellationException) { throw e } catch (_: Exception) { null } else null
+        synchronized(kept.pulls) {
+            val before = kept.pulls[known.id] ?: known
+            val title = told.about?.title?.ifEmpty { null }
+            kept.pulls[known.id] = before.copy(title = title ?: before.title.ifEmpty { noted.orEmpty() }, titled = title != null || before.titled, state = told.state ?: before.state, read = if (told.state != null) now().toString() else before.read)
+        }
+        return told
+    }
+
     override suspend fun ticket(id: String): TicketDetail? {
         val t = try { client.read(this.id, "ticket/$id").obj() } catch (e: ServeRefused) { return null }
         return TicketDetail(
@@ -813,7 +869,7 @@ class LiveCompany private constructor(
                     t.list("items").firstOrNull { it.text("id") == run.text("item_id") && run.textOrNull("item_id") != null }?.text("text"), run.textOrNull("note"), run.text("tail"),
                     run.long("original_bytes") > run.text("tail").length, run.textOrNull("screenshot_mime") != null)
             },
-            prs = t.list("code_refs").mapNotNull { PULL.find(it.textOrNull("pr_url").orEmpty())?.groupValues?.get(1) },
+            prs = t.list("code_refs").mapNotNull { code -> code.textOrNull("pr_url")?.let { pullFrom(it, "", code.textOrNull("pr_label"), code.textOrNull("title"), null, t.textOrNull("ref"), null) } },
             dependsOn = t.list("depends_on").map { it.text("ref") },
             waiting = waitingOn(t.text("ref"), t.textOrNull("assignee")?.removePrefix("@")),
             result = t.textOrNull("result"),
@@ -952,6 +1008,11 @@ class LiveCompany private constructor(
     private fun clock(at: String): String = instant(at)?.atZone(zone)?.let { (if (it.toLocalDate() == now().atZone(zone).toLocalDate()) TIME else DAY_TIME).format(it) } ?: at
 
     private class Kept(private val notes: Notebook?) {
+        /** The pull requests the server has named, by what each is known by here. [Pull.read] holds the moment GitHub was last read of its state. */
+        val pulls = LinkedHashMap<String, Pull>()
+        /** What was last told of each when its view asked, and when that was, in the clock's milliseconds. */
+        val pullsRead = HashMap<String, Pair<PullTold, Long>>()
+        val pullsAsked = HashMap<String, Mutex>()
         /** The card of each open decision: Serve refuses an answer to a version the reader did not see. */
         var cards = emptyMap<String, String>()
         var articles = emptyList<ArticleSummary>()
@@ -1014,8 +1075,6 @@ private val REASONS = linkedMapOf("waiting" to "Waiting on someone", "blocked" t
         private val POSTED = Regex("""^@([\w-]+) in (C-\d+)(?::\d+)?(?: "([^"]*)")?""")
         private val ACTOR = Regex("""^@([\w-]+)""")
         private val REFERENCE = Regex("""(?<![\w/])(T-\d+|C-\d+|D-\d+|kb:[\w-]+)""")
-        private val PULL = Regex("""/pull/(\d+)""")
-
         /**
          * Opens [entry] on the Serve [client] is signed in to; null is a Serve with one unregistered company.
          * Throws what [ServeClient] throws when the first picture cannot be read. [notes] is where what the reader has
@@ -1051,6 +1110,8 @@ private val REASONS = linkedMapOf("waiting" to "Waiting on someone", "blocked" t
         private fun count(n: Int, what: String) = "$n $what" + if (n == 1) "" else "s"
         /** No chat has this number: once it is among what was read, counting has begun, and a chat with a higher number than any known is new. */
         private const val STARTED = "C-0"
+        /** How long what a pull request's view was told stands before GitHub is asked again unbidden. */
+        private const val PULL_MS = 120_000L
         private fun numberOf(chat: String) = chat.removePrefix("C-").toIntOrNull() ?: 0
         private val RUN_LINK = Regex("^Command result R-\\d+$")
 

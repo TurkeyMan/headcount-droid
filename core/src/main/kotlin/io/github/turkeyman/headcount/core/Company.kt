@@ -18,6 +18,7 @@ import io.github.turkeyman.headcount.core.settings.SettingsPage
 import io.github.turkeyman.headcount.core.model.Picture
 import io.github.turkeyman.headcount.core.model.Talk
 import io.github.turkeyman.headcount.core.model.Person
+import io.github.turkeyman.headcount.core.model.PullTold
 import io.github.turkeyman.headcount.core.model.Running
 import io.github.turkeyman.headcount.core.model.SessionRecord
 import io.github.turkeyman.headcount.core.model.Snapshot
@@ -110,6 +111,13 @@ interface Company {
 
     /** The picture taken of a run on a ticket; null when it cannot be had. */
     suspend fun proofPicture(run: String): ByteArray?
+
+    /**
+     * What the server tells of a pull request beyond its state. GitHub is asked each time, which takes a moment and can
+     * be refused: so only when its view opens or the reader asks [again], never on a timer. A view opened twice within
+     * two minutes is told what the first was. What it says of the title and state is kept, so the lists show it too.
+     */
+    suspend fun readPull(id: String, again: Boolean = false): PullTold
 
     suspend fun article(slug: String, version: Int? = null): Article?
 
