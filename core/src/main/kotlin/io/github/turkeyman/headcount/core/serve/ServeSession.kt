@@ -70,6 +70,8 @@ class ServeReply(val status: Int, val bytes: ByteArray, private val headers: Map
 
 /** Refresh this long before the session token expires, so a request in flight does not meet the expiry. */
 private const val REFRESH_MARGIN_MS = 60_000L
+/** How long a Serve is given to say whether it has users. */
+private const val STATUS_MS = 8_000L
 private val JSON_TYPE = "application/json".toMediaType()
 internal val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
@@ -163,6 +165,17 @@ class ServeSession(
         remembered.clear(origin)
         onSignedOut()
     }
+
+    /**
+     * What to do where this Serve says it has no users yet, so that no sign-in can succeed; null where it has some.
+     * Needs no sign-in. One open to the internet says nothing before a sign-in, and any Serve may be out of reach or
+     * answer what cannot be read: each is null too, as the sign-in is then what tells. It is given [within] milliseconds.
+     */
+    suspend fun noUsers(within: Long = STATUS_MS): String? = try {
+        kotlinx.coroutines.withTimeoutOrNull(within) { anonymous("/api/auth/status", null) }?.takeIf { it.ok }?.let { reply -> json.parseToJsonElement(reply.body) as? JsonObject }
+            ?.takeIf { said -> (said["bootstrapped"] as? JsonPrimitive)?.let { !it.isString && it.content == "false" } == true }
+            ?.let { said -> NoUsers.says(origin, (said["setup"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull()) }
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
 
     /** A request that carries no credential of any kind: sign-in and refresh. */
     private suspend fun anonymous(path: String, body: String?) = send(path, if (body == null) "GET" else "POST", body, emptyMap(), null)
