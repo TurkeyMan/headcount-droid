@@ -62,7 +62,7 @@ data class Person(
     val doing: String? = null,
     /** Ticket ids in hand, such as "T-12". */
     val tickets: List<String> = emptyList(),
-    /** Pull request numbers in hand, without the "#". */
+    /** Pull requests in hand, each by what it is known by here (see [pullId]). */
     val prs: List<String> = emptyList(),
     /** Set where the server says; otherwise it follows from the state (see [Snapshot.warmthOf]). */
     val warmth: Warmth? = null,
@@ -406,8 +406,6 @@ data class ArticleVersion(val version: Int, val by: String, val at: String, val 
 
 /** What to write of an article: each part that is to change, and null for what stays. [note] is a line for its history. */
 data class ArticleChange(val title: String? = null, val body: String? = null, val tags: List<String>? = null, val note: String? = null)
-
-data class Pull(val id: String, val title: String, val ticket: String?, val state: String, val author: String)
 
 /** What an address stands for, enough to draw a row or a tab for it. */
 data class Described(val kind: Address.Kind?, val title: String, val short: String, val subtitle: String? = null, val unread: Int = 0, val person: Person? = null)

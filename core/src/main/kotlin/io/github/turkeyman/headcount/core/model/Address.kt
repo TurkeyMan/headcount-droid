@@ -1,7 +1,7 @@
 package io.github.turkeyman.headcount.core.model
 
 /**
- * The name of one thing that can be opened: "chat/@riley", "chat/C-88", "ticket/T-425", "pr/186", "kb/deploy-process",
+ * The name of one thing that can be opened: "chat/@riley", "chat/C-88", "ticket/T-425", "pr/acme/app#186", "kb/deploy-process",
  * "decision/D-14". It is a plain string so it can be saved, sent in a deep link, and shared with the web client,
  * which uses the same addresses.
  */
@@ -29,7 +29,8 @@ value class Address(val key: String) {
         fun chatWith(handle: String) = Address("chat/@$handle")
         fun chat(id: String) = Address("chat/$id")
         fun ticket(id: String) = Address("ticket/$id")
-        fun pull(number: String) = Address("pr/$number")
+        /** A pull request by what it is known by here, "acme/app#186"; a bare number is the one pull request of that number. */
+        fun pull(id: String) = Address("pr/$id")
         fun article(slug: String) = Address("kb/$slug")
         fun decision(id: String) = Address("decision/$id")
 

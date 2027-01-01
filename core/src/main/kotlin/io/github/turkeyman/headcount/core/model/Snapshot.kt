@@ -63,6 +63,12 @@ data class Snapshot(
             person.effort?.name?.lowercase(), account?.name ?: person.account, account?.fullest?.used ?: 0, person.moved)
     }
 
+    /** A pull request by the name it has here. A bare number, as "#12" written in text, is the one pull request of that number, if there is one. */
+    fun pullOf(id: String): Pull? = pulls.firstOrNull { it.id == id } ?: if (id.isNotEmpty() && id.all(Char::isDigit)) pulls.filter { it.number == id }.singleOrNull() else null
+
+    /** What to call a pull request someone has in hand. */
+    fun pullCalled(id: String): String = pullOf(id)?.label ?: pullLabel(id)
+
     /** What an address stands for. An address that names nothing is described as missing, never thrown on. */
     fun describe(address: Address): Described {
         val id = address.id
@@ -75,7 +81,7 @@ data class Snapshot(
                     return Described(Address.Kind.Chat, it.title, it.title, if (it.peer) "With @${it.members.firstOrNull { m -> ':' in m } ?: "someone"}, of another company" else "${it.members.size} people", it.unread) }
             }
             Address.Kind.Ticket -> tickets.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Ticket, it.title, it.id, it.status) }
-            Address.Kind.Pull -> pulls.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Pull, it.title, "#${it.id}", it.state) }
+            Address.Kind.Pull -> (pullOf(id) ?: pullNamed(id))?.let { return Described(Address.Kind.Pull, it.title.ifEmpty { it.label }, it.label, pullWord(it.state)) }
             Address.Kind.Article -> articles.firstOrNull { it.slug == id }?.let { return Described(Address.Kind.Article, it.title, it.title, it.tags.joinToString(", ")) }
             Address.Kind.Decision -> decisions.firstOrNull { it.id == id }?.let { return Described(Address.Kind.Decision, it.question, it.id, "Decision") }
             Address.Kind.Stopped -> return Described(Address.Kind.Stopped, "Stopped work", "Stopped work", stopped?.let { if (it == 0) "Nothing is stopped" else "$it stopped" } ?: "")

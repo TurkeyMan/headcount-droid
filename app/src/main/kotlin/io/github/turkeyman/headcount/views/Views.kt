@@ -99,6 +99,15 @@ import io.github.turkeyman.headcount.core.model.Decision
 import io.github.turkeyman.headcount.core.model.ItemKind
 import io.github.turkeyman.headcount.core.model.ItemState
 import io.github.turkeyman.headcount.core.model.Person
+import io.github.turkeyman.headcount.core.model.PullSaid
+import io.github.turkeyman.headcount.core.model.PullTold
+import io.github.turkeyman.headcount.core.model.measures
+import io.github.turkeyman.headcount.core.model.pullId
+import io.github.turkeyman.headcount.core.model.pullNamed
+import io.github.turkeyman.headcount.core.model.pullTone
+import io.github.turkeyman.headcount.core.model.pullWord
+import io.github.turkeyman.headcount.core.model.standing
+import io.github.turkeyman.headcount.core.model.untold
 import io.github.turkeyman.headcount.core.model.PersonKind
 import io.github.turkeyman.headcount.core.model.Snapshot
 import io.github.turkeyman.headcount.core.model.TicketDetail
@@ -130,7 +139,6 @@ import io.github.turkeyman.headcount.ui.Viewed
 import io.github.turkeyman.headcount.ui.Line
 import io.github.turkeyman.headcount.ui.Markdown
 import io.github.turkeyman.headcount.ui.ModelBadge
-import io.github.turkeyman.headcount.ui.NotYet
 import io.github.turkeyman.headcount.ui.Pill
 import io.github.turkeyman.headcount.ui.RefChip
 import io.github.turkeyman.headcount.ui.RefText
@@ -181,7 +189,7 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
                     Address.Kind.Ticket -> TicketView(company, address.id, workspace, open)
                     Address.Kind.Decision -> now.decisions.firstOrNull { it.id == address.id }?.let { DecisionView(company, now, it, workspace, open) }
                     Address.Kind.Article -> ArticleView(company, address, workspace, open)
-                    Address.Kind.Pull -> PullView(now, address.id, open)
+                    Address.Kind.Pull -> PullView(company, now, address.id, open)
                     Address.Kind.Stopped -> StoppedView(company, open)
                     Address.Kind.Cost -> CostView(company, address.id, open)
                     Address.Kind.Limits -> LimitsView(company, now)
@@ -551,7 +559,7 @@ private fun AgentHeader(now: Snapshot, person: Person, open: (Address) -> Unit, 
         // One not in a turn is shown with the model it will wake on, and says what it has until then; one in a turn says what it changes to.
         if (queued == null) (person.until?.says ?: person.changing?.says)?.let { T(it, style = Hc.type.small, color = c.ink2, lines = 3) }
         person.doing?.let { T(it, style = Hc.type.body, color = if (person.state.tone == Tone.None) c.ink else c.tone(person.state.tone), lines = 2) }
-        val hand = person.tickets.map { it to Address.ticket(it) } + person.prs.map { "#$it" to Address.pull(it) }
+        val hand = person.tickets.map { it to Address.ticket(it) } + person.prs.map { now.pullCalled(it) to Address.pull(it) }
         if (hand.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((text, address) in hand) RefChip(text, large = true) { open(address) }
         }
@@ -815,8 +823,8 @@ private fun TicketView(company: Company, id: String, workspace: Workspace, open:
         // Where its code is: a pull request opens, and each place can be changed by whoever may say where the code is.
         if (ticket.code.isNotEmpty() || ticket.mayCode) Section("Code", startOpen = ticket.code.isNotEmpty(), note = if (ticket.code.isEmpty()) "none yet" else ticket.code.size.toString()) {
             for (code in ticket.code) Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val pull = code.pull?.substringAfterLast('/')
-                if (pull != null) RefChip("#$pull", large = true) { open(Address.pull(pull)) } else Icon("file", c.ink3, size = 18.dp)
+                val pull = code.pull?.let(::pullId)
+                if (pull != null) RefChip(company.snapshot.value.pullCalled(pull), large = true) { open(Address.pull(pull)) } else Icon("file", c.ink3, size = 18.dp)
                 T(if (pull != null) code.title ?: code.branch?.removePrefix("refs/heads/").orEmpty() else code.words, Modifier.weight(1f), Hc.type.small, lines = 2)
                 if (ticket.mayCode) IconButton("more", "Change where the code is: ${code.words}") { fill { codeForm(company, id, code) } }
             }
@@ -1008,21 +1016,111 @@ private fun ArticleView(company: Company, address: Address, workspace: Workspace
     }
 }
 
+/**
+ * A pull request: where it stands, what ran on it, what was said of it and what it says of itself. The server is asked
+ * when the view opens and when the reader asks again; what it cannot tell is left out. Every word that comes from GitHub
+ * is set as text, and names nobody and nothing of this company. An address in it opens only where it is an https one.
+ */
 @Composable
-private fun PullView(now: Snapshot, id: String, open: (Address) -> Unit) {
+private fun PullView(company: Company, now: Snapshot, id: String, open: (Address) -> Unit) {
     val c = Hc.colors
-    val pull = now.pulls.firstOrNull { it.id == id } ?: return
+    val web = androidx.compose.ui.platform.LocalUriHandler.current
+    val outside: (String) -> Unit = { address -> try { web.openUri(address) } catch (_: Exception) {} }
+    // One that no list has told of yet is drawn by what its name says, and is still asked for.
+    val pull = now.pullOf(id) ?: pullNamed(id) ?: return
+    var told by remember(pull.id) { mutableStateOf<PullTold?>(null) }
+    var failed by remember(pull.id) { mutableStateOf<String?>(null) }
+    var asking by remember(pull.id) { mutableStateOf(true) }
+    // How many times the reader asked for it again; the first read is made as the view opens.
+    var round by remember(pull.id) { mutableStateOf(0) }
+    LaunchedEffect(pull.id, round) {
+        asking = true
+        try { told = company.readPull(pull.id, again = round > 0); failed = null }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { failed = e.message ?: "no answer" }
+        asking = false
+    }
+    val shown = told
+    val about = shown?.about
+    val state = shown?.state ?: pull.state
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).verticalScroll(rememberScrollState()).padding(Dim.pad), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        T(about?.title?.ifEmpty { null } ?: pull.title.ifEmpty { pull.label }, style = Hc.type.large, lines = 4)
+        pull.repo?.let { T("$it #${pull.number}", style = Hc.type.mono.copy(fontWeight = FontWeight.Bold), color = c.ink2, lines = 2) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            T("#${pull.id}", style = Hc.type.mono.copy(fontWeight = FontWeight.Bold), color = c.ink2)
-            Pill(pull.state, when (pull.state) { "merged" -> Tone.Working; "in review" -> Tone.Waiting; else -> Tone.None })
+            Pill(pullWord(state), pullTone(state))
+            about?.by?.ifEmpty { null }?.let { T("by $it", Modifier.weight(1f), Hc.type.small, c.ink2, lines = 2) }
         }
-        T(pull.title, style = Hc.type.large, lines = 4)
-        Column {
-            Fact("Author") { RefChip("@${pull.author}", large = true) { open(Address.chatWith(pull.author)) } }
-            pull.ticket?.let { ticket -> Fact("Ticket") { RefChip(ticket, large = true) { open(Address.ticket(ticket)) } } }
+        (shown?.read ?: pull.read)?.let { T("Read $it", style = Hc.type.small, color = c.ink3) }
+        pull.ticket?.let { ticket -> Fact("Ticket") { RefChip(ticket, large = true) { open(Address.ticket(ticket)) } } }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(if (asking) "Reading…" else "Read again", Modifier.weight(1f), enabled = !asking) { round++ }
+            pull.url?.takeIf { it.startsWith("https://") }?.let { address -> Button("Open on GitHub", Modifier.weight(1f)) { outside(address) } }
         }
-        Line()
-        NotYet("Checks, reviews and landing state")
+        failed?.let { T("This could not be read: $it", color = c.failed, lines = 6) }
+        if (shown != null) {
+            val stands = shown.standing(state)
+            val measures = about?.measures.orEmpty()
+            if (stands != null) T(stands, lines = 4)
+            if (measures.isNotEmpty()) T(measures.joinToString(" · "), style = Hc.type.small, color = c.ink2, lines = 4)
+            val checks = shown.checks
+            if (checks != null || shown.refused.checks != null) {
+                Line()
+                PullPart("Checks")
+                if (checks == null) PullQuiet("The server could not read this: " + shown.refused.checks)
+                else if (checks.isEmpty()) PullQuiet("None have run on it.")
+                else for (check in checks) {
+                    val address = check.url
+                    Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).then(if (address != null) Modifier.tap(label = "Open ${check.name} on GitHub") { outside(address) } else Modifier),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Pill(check.state.replaceFirstChar { it.uppercase() }, check.tone)
+                        T(check.name, Modifier.weight(1f), color = if (address != null) c.accent else c.ink, lines = 2)
+                    }
+                }
+            }
+            val talk = shown.talk
+            if (talk != null || shown.refused.talk != null) {
+                Line()
+                PullPart("Reviews and comments")
+                if (talk == null) PullQuiet("The server could not read this: " + shown.refused.talk)
+                else if (talk.reviews.isEmpty() && talk.comments.isEmpty()) PullQuiet("Nobody has reviewed it or commented on it on GitHub.")
+                else for (one in talk.reviews + talk.comments) PullSaying(one, open, outside)
+            }
+            Line()
+            if (about != null) {
+                PullPart("Description")
+                if (about.body.isBlank()) PullQuiet("It has none.") else Markdown(about.body, open, linked = false, web = { it.startsWith("https://") })
+                if (about.labels.isNotEmpty()) T("Labels: " + about.labels.joinToString(", "), style = Hc.type.small, color = c.ink2, lines = 4)
+                if (about.reviewers.isNotEmpty()) T("Asked to review: " + about.reviewers.joinToString(", "), style = Hc.type.small, color = c.ink2, lines = 4)
+            } else if (shown.refused.about != null) {
+                PullPart("Description")
+                PullQuiet("The server could not read this: " + shown.refused.about)
+            } else PullQuiet(shown.untold)
+        }
+    }
+}
+
+@Composable
+private fun PullPart(title: String) = T(title.uppercase(), Modifier.semantics { heading() }, Hc.type.heading, Hc.colors.ink3)
+
+@Composable
+private fun PullQuiet(text: String) = T(text, color = Hc.colors.ink3, lines = 6)
+
+/** What one person said of a pull request on GitHub. When it was said opens it there, where its address is known. */
+@Composable
+private fun PullSaying(one: PullSaid, open: (Address) -> Unit, outside: (String) -> Unit) {
+    val c = Hc.colors
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            T(one.by, Modifier.weight(1f, fill = false), Hc.type.strong)
+            one.verdict?.let { Pill(it, one.tone) }
+            if (one.settled == true) T("settled", style = Hc.type.tiny, color = c.ink3)
+        }
+        one.where?.let { T(it, style = Hc.type.mono, color = c.ink2, lines = 3) }
+        val line = listOfNotNull(one.at, "posted from here".takeIf { one.ours }).joinToString(" · ")
+        val address = one.url
+        if (line.isNotEmpty() && address != null) Box(Modifier.heightIn(min = Dim.touch).tap(label = "Open this on GitHub, $line") { outside(address) }, contentAlignment = Alignment.CenterStart) {
+            T(line, style = Hc.type.small, color = c.accent, lines = 2)
+        } else if (line.isNotEmpty()) T(line, style = Hc.type.small, color = c.ink3, lines = 2)
+        if (one.says.isNotBlank()) Markdown(one.says, open, linked = false, web = { it.startsWith("https://") })
     }
 }

@@ -67,7 +67,7 @@ fun ContextFace(company: Company, now: Snapshot, person: Person, workspace: Work
         val runs = now.runsOn(person)
         Fact("Reports to", listOfNotNull(person.reportsTo).map { "@$it" to Address.chatWith(it) }, open)
         Fact("Tickets", person.tickets.map { it to Address.ticket(it) }, open)
-        Fact("Pull requests", person.prs.map { "#$it" to Address.pull(it) }, open)
+        Fact("Pull requests", person.prs.map { now.pullCalled(it) to Address.pull(it) }, open)
         Fact("Sub-agents", reports.map { "@${it.handle}" to Address.chatWith(it.handle) }, open)
         if (runs != null) Row(Modifier.padding(horizontal = Dim.pad, vertical = 6.dp)) {
             T("Runs on", Modifier.width(LABEL), Hc.type.small, c.ink3)

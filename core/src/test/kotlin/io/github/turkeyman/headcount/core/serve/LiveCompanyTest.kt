@@ -16,6 +16,12 @@ import io.github.turkeyman.headcount.core.handsOver
 import io.github.turkeyman.headcount.core.isFree
 import io.github.turkeyman.headcount.core.workerForm
 import io.github.turkeyman.headcount.core.model.Pool
+import io.github.turkeyman.headcount.core.model.PullCheck
+import io.github.turkeyman.headcount.core.model.PullRefused
+import io.github.turkeyman.headcount.core.model.PullTalk
+import io.github.turkeyman.headcount.core.model.measures
+import io.github.turkeyman.headcount.core.model.standing
+import io.github.turkeyman.headcount.core.model.untold
 import io.github.turkeyman.headcount.core.model.ProviderStop
 import io.github.turkeyman.headcount.core.model.Change
 import io.github.turkeyman.headcount.core.model.stateWords
@@ -144,6 +150,8 @@ class LiveCompanyTest {
     @Volatile private var pendingAda = """{"name":null,"runtime":7,"account":" main ","effort":""}"""
     @Volatile private var adaBetweenTurns = false
     @Volatile private var searchOdd = false
+    /** What the server answers when asked of a pull request, by the tool and what it was sent; null for a server that is not asked in a test. */
+    @Volatile private var pulls: ((String, String) -> String)? = null
     @Volatile private var held: Pair<java.util.concurrent.CountDownLatch, Boolean>? = null
     // A chat that was concluded while the app is in use: it is not among them at first.
     @Volatile private var ended = ""
@@ -332,6 +340,7 @@ class LiveCompanyTest {
                         if (tool == "kb_read" && "\"version\":5" in posted.last().second) return ok("""{"ok":true,"result":{"slug":"kb:deploy","title":"Deploying","body":"Push, then wait.","tags":[],"updated_at":"2026-01-01T10:00:00Z","updated_by":"@morgan","version":${deploy.first}}}""")
                         if (tool == "kb_read" && "\"version\":6" in posted.last().second) return ok("""{"ok":true,"result":{}}""")
                         if (tool == "kb_read" && "\"version\":7" in posted.last().second) return ok("""{"ok":true,"result":{"slug":"kb:deploy","title":"Deploying","version":7}}""")
+                        if (tool in listOf("pr_get", "forge_ci_runs", "forge_artifact_status", "pr_comments")) pulls?.let { return ok(it(tool, posted.last().second)) }
                         if (tool == "kb_history") return ok(history)
                         if (tool == "kb_read") return if ("kb:gone" in posted.last().second) ok("""{"ok":false,"error":"No such knowledge base article: kb:gone"}""")
                             else ok("""{"ok":true,"result":{"slug":"kb:deploy","title":"Deploying","body":"Push, then wait.","tags":["ops","ship"],"updated_at":"2026-01-01T10:00:00Z","updated_by":"${deploy.second}","version":${deploy.first},"archived":${deploy.third}}}""")
@@ -623,11 +632,62 @@ class LiveCompanyTest {
         assertEquals(listOf(40L), company.talkAround(Address("chat/C-5:40"), "40").map { it.id })
     }
 
+    @Test fun `a pull request's view is told what GitHub says of it, and the lists show its title and state after`() = runBlocking {
+        val time = java.util.concurrent.atomic.AtomicReference(Instant.parse("2026-01-01T12:00:00Z"))
+        val company = open(clock = { time.get() })
+        fun asked(tool: String) = synchronized(posted) { posted.filter { it.first == tool }.map { it.second } }
+        // A server from before it told the address names one by its number alone; a ticket names it by its address.
+        assertEquals(listOf("12" to "#12"), company.snapshot.value.person("ada")!!.prs.map { it to company.snapshot.value.pullCalled(it) })
+        assertEquals(listOf("o/r#12"), company.ticket("T-3")!!.prs)
+        // GitHub is not waited for: the server answers with the number of a read it has begun, and is asked how that went.
+        pulls = { tool, said ->
+            when (tool) {
+                "pr_get" -> """{"ok":true,"result":{"status":"pending","operation":5}}"""
+                "forge_artifact_status" -> if ("\"operation\":5" in said) """{"ok":true,"result":{"status":"ready","pull_request":{"title":"Build it","author":"ada-gh","body":"Does it.","state":"open","draft":false,
+                    "head_branch":"build","base":"main","mergeable":true,"commits":1,"changed_files":2,"additions":3,"deletions":4}}}""" else """{"ok":false,"error":"No such read."}"""
+                "forge_ci_runs" -> """{"ok":true,"result":{"runs":[{"workflow":"CI","status":"completed","conclusion":"failure","url":"https://github.com/o/r/actions/runs/1"}]}}"""
+                else -> """{"ok":false,"error":"This pull request is not linked to a live ticket"}"""
+            }
+        }
+        val told = company.readPull("o/r#12")
+        assertEquals(listOf("failed", "Build it", "ada-gh", "just now"), listOf(told.state, told.about?.title, told.about?.by, told.read))
+        assertEquals(listOf(PullCheck("CI", "failed", "https://github.com/o/r/actions/runs/1")), told.checks)
+        // What the server refuses is said in its own words, part by part.
+        assertEquals(listOf(null, PullRefused(talk = "This pull request is not linked to a live ticket")), listOf(told.talk, told.refused))
+        assertEquals(listOf("No conflicts with main.", listOf("build into main", "1 commit", "2 files", "+3 −4")), listOf(told.standing("failed"), told.about!!.measures))
+        assertEquals(listOf(listOf("""{"pr":"https://github.com/o/r/pull/12"}"""), listOf("""{"url":"https://github.com/o/r/pull/12"}"""), listOf("""{"operation":5}"""), listOf("""{"pr":"https://github.com/o/r/pull/12"}""")),
+            listOf("pr_get", "forge_ci_runs", "forge_artifact_status", "pr_comments").map(::asked))
+        // Opened again within two minutes it is told what it was, and how long ago that was. GitHub is asked anew when the reader asks, and once that time is over.
+        time.set(time.get().plusSeconds(90))
+        assertEquals(listOf<Any?>("1 min ago", 1), listOf(company.readPull("o/r#12").read, asked("pr_get").size))
+        company.readPull("o/r#12", again = true)
+        assertEquals(2, asked("pr_get").size)
+        time.set(time.get().plusSeconds(121))
+        company.readPull("o/r#12")
+        assertEquals(3, asked("pr_get").size)
+        // What it said of the title and state is kept, so the lists show it too, under the name its repository gives it.
+        val later = kotlinx.coroutines.withTimeout(20_000) { company.snapshot.first { it.pullOf("o/r#12")?.title == "Build it" } }
+        assertEquals(listOf("failed", "r#12", "T-3", "just now"), later.pullOf("o/r#12")!!.let { listOf(it.state, it.label, it.ticket, it.read) })
+        assertEquals(listOf("Build it", "r#12", "Checks failed"), later.describe(Address.pull("o/r#12")).let { listOf(it.title, it.short, it.subtitle) })
+        // A read GitHub failed is a refusal of that part, in the server's words.
+        pulls = { tool, _ -> if (tool == "pr_get") """{"ok":true,"result":{"status":"failed","error":"GitHub rate limited this read. Try again later."}}""" else """{"ok":true,"result":{"runs":[],"reviews":[]}}""" }
+        val limited = company.readPull("o/r#12", again = true)
+        assertEquals(listOf(null, null, PullRefused(about = "GitHub rate limited this read. Try again later."), emptyList<PullCheck>(), PullTalk(emptyList(), emptyList())), listOf(limited.state, limited.about, limited.refused, limited.checks, limited.talk))
+        // A server from before it could be asked of a pull request tells nothing, and that is no refusal.
+        pulls = { tool, _ -> """{"ok":false,"error":"No such tool: $tool"}""" }
+        val old = company.readPull("o/r#12", again = true)
+        assertEquals(listOf(null, null, null, null, PullRefused()), listOf(old.state, old.about, old.checks, old.talk, old.refused))
+        assertEquals("This server tells no more of a pull request than its state. The rest is on GitHub.", old.untold)
+        // One the server gave no address of cannot be asked for, and a name that is no pull request's is not known.
+        assertEquals(listOf("The server did not say where this pull request is.", "This pull request is not known here."),
+            listOf("12", "not one").map { name -> assertThrows(ServeUnavailable::class.java) { runBlocking { company.readPull(name) } }.message })
+    }
+
     @Test fun `a ticket is read in full and one that is not there is null`() = runBlocking {
         val company = open()
         val ticket = company.ticket("T-3")!!
         assertEquals("## Problem\nIt is missing.\n\nBuild it.", ticket.brief)
-        assertEquals(listOf("12"), ticket.prs)
+        assertEquals(listOf("o/r#12"), ticket.prs)
         assertEquals(listOf("T-2"), ticket.dependsOn)
         // What the one it is assigned to waits on is said on the ticket, with where to go about it.
         assertEquals(Address.decision("D-7") to "@ada is waiting on @manu to decide D-7: Which way?", ticket.waiting)
