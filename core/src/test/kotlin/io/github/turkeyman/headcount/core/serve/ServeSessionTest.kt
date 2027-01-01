@@ -286,4 +286,23 @@ class ServeSessionTest {
         assertEquals("/api/company-registry", registry.path)
         assertEquals("7", registry.getHeader("X-Headcount-User"))
     }
+
+    @Test fun `no company is an answer, and a list the server did not give is not read as none`() = runBlocking {
+        store.save(origin, json.decodeFromString(pair(1)))
+        val client = ServeClient(session())
+        server.enqueue(ok("""{"id":7}"""))
+        server.enqueue(ok("""{"companies":[]}"""))
+        assertEquals(emptyList<CompanyEntry>(), client.companies())
+        for (odd in listOf("""{}""", """{"companies":null}""", """{"companies":"none"}""", """{"companies":[{"id":"a"}]}""", """[]""", "<html>Bad gateway</html>")) {
+            server.enqueue(ok(odd))
+            val failed = try { client.companies(); null } catch (e: ServeUnavailable) { e }
+            assertEquals(odd, "The server did not say which companies you may open.", failed?.message)
+        }
+        // What they sign in with is offered as their handle in a first company; a server that does not say offers nothing.
+        server.enqueue(ok("""{"id":7,"username":"grace"}"""))
+        assertEquals("grace", client.username())
+        for (odd in listOf("""{"id":7}""", """{"id":7,"username":7}""", "not json")) { server.enqueue(ok(odd)); assertEquals(odd, "", client.username()) }
+        server.enqueue(MockResponse().setResponseCode(500))
+        assertEquals("", client.username())
+    }
 }

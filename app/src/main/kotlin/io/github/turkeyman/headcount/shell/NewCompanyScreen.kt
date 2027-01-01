@@ -55,7 +55,7 @@ fun NewCompanyScreen(form: NewCompany, onMade: (NewCompany.Made) -> Unit, onClos
     val values = remember(form) { mutableStateMapOf("name" to "", "handle" to form.handle) }
     val inputs = remember(form) { listOf(
         Input.Text("name", "Name", max = NewCompany.NAME_MOST),
-        Input.Text("handle", "Your handle", "What its agents call you, as @${form.handle} here.", form.handle, max = NewCompany.HANDLE_MOST)) }
+        Input.Text("handle", "Your handle", form.handleHelp, form.handle, max = NewCompany.HANDLE_MOST)) }
     val leave = { if (!state.busy) onClose() }
     BackHandler(onBack = leave)
 

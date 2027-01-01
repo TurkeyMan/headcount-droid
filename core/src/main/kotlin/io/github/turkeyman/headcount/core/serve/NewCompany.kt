@@ -29,8 +29,8 @@ class CompanyNotAsked : Exception("The server does not answer. Nothing was added
  */
 class ServerCompanies(private val list: suspend () -> List<CompanyEntry>, private val ask: suspend (String, JsonObject) -> JsonElement,
     private val readMs: Long = 15_000, private val makeMs: Long = 60_000) {
-    /** Those the person may open now; none where that could not be read in time. */
-    private suspend fun now(): List<CompanyEntry> = try { withTimeout(readMs) { list() } } catch (e: TimeoutCancellationException) { emptyList() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+    /** Those the person may open now, which may be none; null where that could not be read in time. */
+    private suspend fun now(): List<CompanyEntry>? = try { withTimeout(readMs) { list() } } catch (e: TimeoutCancellationException) { null } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
     /** Whether this person may add a company to this server. An older one does not say, and cannot. */
     suspend fun mayAdd(): Boolean = try { withTimeout(readMs) { ((ask("/api/serve/admin", JsonObject(emptyMap())) as? JsonObject)?.get("adds_companies") as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true } }
@@ -47,14 +47,13 @@ class ServerCompanies(private val list: suspend () -> List<CompanyEntry>, privat
      * is told against that, so that a company the earlier asking made is still found.
      */
     suspend fun add(name: String, handle: String, since: List<CompanyEntry>? = null): Pair<List<CompanyEntry>, String> {
-        // One who works in a company has at least that. None is a list that could not be read, and nothing could be told by it later.
-        val read = now()
-        if (read.isEmpty()) throw CompanyNotAsked()
+        // A list that could not be read would tell nothing later of what was made. One with none in it does: the person has no company yet.
+        val read = now() ?: throw CompanyNotAsked()
         val before = since ?: read
         val id = try {
             withTimeout(makeMs) { ((ask("/api/serve/admin/companies", buildJsonObject { put("name", name); put("handle", handle) }) as? JsonObject)?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } }
         } catch (e: TimeoutCancellationException) { null } catch (e: CancellationException) { throw e } catch (e: ServeRefused) { if (e.status in UNHEARD) null else throw e } catch (_: Exception) { null }
-        val after = now()
+        val after = now() ?: read
         if (id != null) return (if (after.any { it.id == id }) after else read + CompanyEntry(id, name)) to id
         throw CompanyNotKnown(after, after.filter { one -> one.name == name && before.none { it.id == one.id } }, before)
     }
@@ -67,12 +66,16 @@ class ServerCompanies(private val list: suspend () -> List<CompanyEntry>, privat
 
 /**
  * The form that adds a company: what is known of how the asking went. [handle] is what the person is called in the
- * company that is open, offered as what to be called in the new one.
+ * company that is open, offered as what to be called in the new one. For one who has no company yet, [first], it is
+ * what they sign in with.
  *
  * Once the answer was lost nothing is asked again but by [again], which asks exactly what was asked before, and what
  * was found meanwhile is offered to be opened in its place.
  */
-class NewCompany(private val companies: ServerCompanies, val handle: String) {
+class NewCompany(private val companies: ServerCompanies, val handle: String, val first: Boolean = false) {
+    /** What is said under the field for the handle. */
+    val handleHelp: String get() = if (first || handle.isEmpty()) "What its agents call you." else "What its agents call you, as @$handle here."
+
     /** A company made, or found after a lost answer: all the person may open, and the one to open. */
     data class Made(val companies: List<CompanyEntry>, val open: CompanyEntry)
 
@@ -143,6 +146,12 @@ class NewCompany(private val companies: ServerCompanies, val handle: String) {
         const val TITLE = "New company"
         const val ABOUT = "It has its own people, agents, tickets and knowledge, apart from the companies already here. You are the first person in it."
         const val GO = "Add and open"
+        /** The heading for someone signed in who works in no company of the server. */
+        const val NONE = "No company yet"
+        /** What they are told, signed in to [server]: [mayAdd] is whether they may add a company to it themselves. */
+        fun none(server: String, mayAdd: Boolean): String =
+            if (mayAdd) "You are signed in to $server, but work in none of its companies. Add one of your own, or have another administrator give you one."
+            else "You are signed in to $server, but have not been given a company there. Ask an administrator of the server for one."
         /** The most letters taken for the name and for the handle. */
         const val NAME_MOST = 200
         const val HANDLE_MOST = 64
