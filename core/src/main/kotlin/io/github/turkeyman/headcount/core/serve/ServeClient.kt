@@ -9,8 +9,15 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.long
 
+/**
+ * A company of a server. [id] and [name] are what it is called, and may change or be taken by another; [uid] is what
+ * it is known by for good, on any server. A server too old to say gives no [uid].
+ */
 @Serializable
-data class CompanyEntry(val id: String, val name: String)
+data class CompanyEntry(val id: String, val name: String, val uid: String? = null)
+
+/** Which server this is, as it says itself. [id] it keeps wherever it is reached; [name] is what its people call it, if anything. */
+data class ServerSaid(val id: String, val name: String? = null)
 
 /** Serve carried out the request and refused it, with its reason in words. [code] is its name for the reason, where it gives one. */
 class ServeRefused(message: String, val status: Int, val code: String? = null) : Exception(message)
@@ -25,7 +32,11 @@ class ServeRefused(message: String, val status: Int, val code: String? = null) :
  */
 class ServeClient(private val session: ServeSession) {
     private var user: String? = null
+    private var server: ServerSaid? = null
     val origin: String get() = session.origin
+
+    /** Which server the signed-in person is with, or null where it is too old to say. Throws [SignInRequired] when there is no session. */
+    suspend fun server(): ServerSaid? { user(); return server }
 
     /** The signed-in Serve account id. Throws [SignInRequired] when there is no session. */
     suspend fun user(): String {
@@ -33,8 +44,17 @@ class ServeClient(private val session: ServeSession) {
         val reply = session.call("/api/auth/me")
         if (reply.status == 401) throw SignInRequired()
         if (!reply.ok) throw ServeUnavailable("Could not load the signed-in account.")
-        val id = (json.parseToJsonElement(reply.body) as? JsonObject)?.get("id") as? JsonPrimitive ?: throw ServeUnavailable("Serve returned an invalid account.")
-        return id.long.toString().also { user = it }
+        val me = json.parseToJsonElement(reply.body) as? JsonObject
+        val id = me?.get("id") as? JsonPrimitive ?: throw ServeUnavailable("Serve returned an invalid account.")
+        fun JsonObject.word(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        val said = (me?.get("server") as? JsonObject)?.let { told -> told.word("id")?.let { ServerSaid(it, told.word("name")) } }
+        // The account is read before anything else is asked: a server that is not the one signed in to is told nothing more.
+        if (said?.id != session.serverId) { session.notThisServer(); throw SignInRequired() }
+        // Nor is anything asked for another person than the sign-in was made for.
+        val named = id.long.toString()
+        if (!session.isFor(named)) throw SignInRequired()
+        server = said
+        return named.also { user = it }
     }
 
     /**

@@ -4,6 +4,10 @@
 // never put in a URL. Without "remember me" the token is held in memory only and ends with the process. With it,
 // the token and its refresh credential go to the CredentialStore, which the app backs with the device's keystore.
 // Either way they are forgotten on sign-out and whenever Serve refuses them.
+//
+// A server says which server it is when it issues credentials, or is too old to. A sign-in is given up when what
+// answers for it says otherwise than the server signed in to did: an address alone does not say that the server at
+// it is still the same one.
 package io.github.turkeyman.headcount.core.serve
 
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -44,6 +48,10 @@ data class Credentials(
     @SerialName("expires_at") val expiresAt: String? = null,
     @SerialName("refresh_token") val refreshToken: String? = null,
     @SerialName("refresh_expires_at") val refreshExpiresAt: String? = null,
+    /** Which server issued them, as it says itself: an ID it keeps wherever it is reached. Null from a server too old to say. */
+    @SerialName("server_id") val serverId: String? = null,
+    /** The person they were issued for, by the ID the server gave for them when it was first asked who is signed in. This app notes it; no server says it here. */
+    @SerialName("held_for") val heldFor: String? = null,
 )
 
 
@@ -84,7 +92,24 @@ class ServeSession(
     private val now: () -> Long = System::currentTimeMillis,
     private val onSignedOut: () -> Unit = {},
 ) {
-    @Volatile private var credentials: Credentials? = remembered.load(origin)
+    private val found: Credentials? = remembered.load(origin)
+
+    /**
+     * A sign-in was kept here that does not say whom it was for, as one kept by an earlier version of the app. Whom the
+     * server names for it now cannot be held against anything, so it is not taken up and nothing is sent with it: the
+     * person signs in once more.
+     */
+    val unheld: Boolean = found != null && found.heldFor == null
+
+    @Volatile private var credentials: Credentials? = found?.takeIf { it.heldFor != null }
+
+    init { if (unheld) remembered.clear(origin) }
+
+    /** The session ended because another server answered than the one signed in to. */
+    @Volatile var strayed = false; private set
+
+    /** Which server the sign-in is with, as it said when it issued it; null with no sign-in, or one from a server too old to say. */
+    val serverId: String? get() = credentials?.serverId
     // One renewal at a time: Serve revokes the device when a spent refresh credential is used again.
     private val refreshing = Mutex()
 
@@ -92,6 +117,12 @@ class ServeSession(
 
     /** Whether the sign-in held will outlast the app: a Serve that remembers no one signs in all the same, for this run only. */
     val isRemembered: Boolean get() = credentials?.refreshToken != null
+
+    /**
+     * What answers at this address says it is another server than the one signed in to. The sign-in is given up at
+     * once: nothing more is sent with it.
+     */
+    fun notThisServer() { strayed = true; drop() }
 
     /**
      * Lets go of the credentials without asking Serve, for signing in afresh. A Serve open to the internet stays
@@ -105,7 +136,18 @@ class ServeSession(
         val reply = anonymous("/api/auth/login", body.toString())
         if (!reply.ok) throw SignInFailed(errorText(reply), reply.status, reply.header("retry-after")?.toLongOrNull().takeIf { reply.status == 429 })
         val issued = try { json.decodeFromString<Credentials>(reply.body) } catch (e: Exception) { throw ServeUnavailable("Serve did not return a session.", e) }
-        refreshing.withLock { keep(issued) }
+        refreshing.withLock { keep(issued.copy(heldFor = null)) }
+    }
+
+    /**
+     * Holds the sign-in to [user], whom the server names as signed in. The first one named is the person it was made
+     * for, and stays so when it is renewed and kept. Where the server names another later, the sign-in is given up
+     * and this gives false: what one person had open is not for whoever the server names now.
+     */
+    suspend fun isFor(user: String): Boolean = refreshing.withLock {
+        val held = credentials ?: return@withLock false
+        if (held.heldFor == null) keep(held.copy(heldFor = user)) else if (held.heldFor != user) { drop(); return@withLock false }
+        true
     }
 
     /** Ends the session on Serve and forgets the credential. It is forgotten even when Serve cannot be reached. */
@@ -141,7 +183,12 @@ class ServeSession(
         val reply = anonymous("/api/auth/refresh", buildJsonObject { put("refresh_token", refreshToken) }.toString())
         if (reply.status == 401 || reply.status == 403) { drop(); throw SignInRequired() }
         if (!reply.ok) throw ServeUnavailable("Could not renew the session: " + errorText(reply))
-        keep(json.decodeFromString<Credentials>(reply.body))
+        val next = json.decodeFromString<Credentials>(reply.body)
+        // Another server answered the renewal, or one that no longer says which it is. What it issued is not used.
+        // Nor is what one issues that says which it is where the sign-in was with one that did not: a server ends
+        // every sign-in when it first takes an ID, so the one signed in to would have refused.
+        if (next.serverId != held.serverId) { strayed = true; drop(); throw SignInRequired() }
+        keep(next.copy(heldFor = held.heldFor))
     }
 
     private fun expiresSoon(): Boolean {
@@ -153,8 +200,9 @@ class ServeSession(
 
     private fun keep(next: Credentials) {
         credentials = next
-        // Only a remembered sign-in carries a refresh credential, and only that is written down.
-        if (next.refreshToken != null) remembered.save(origin, next) else remembered.clear(origin)
+        strayed = false
+        // Only a remembered sign-in carries a refresh credential, and only that is written down, once the server has named whom it is for.
+        if (next.refreshToken != null && next.heldFor != null) remembered.save(origin, next) else remembered.clear(origin)
     }
 
     private fun drop() {

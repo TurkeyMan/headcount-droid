@@ -201,7 +201,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (session?.origin != origin) return
         company = null; live?.cancel(); live = null; client = null
         serve = Serve.Found(origin)
-        error = "This sign-in has ended. Sign in again."
+        error = if (session?.strayed == true) "The server at this address is not the one you signed in to. Check the address before you sign in again." else "This sign-in has ended. Sign in again."
     }
     fun signInAgain() {
         val held = session ?: return

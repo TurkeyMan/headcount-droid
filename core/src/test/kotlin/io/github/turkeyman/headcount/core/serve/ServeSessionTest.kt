@@ -29,8 +29,12 @@ class ServeSessionTest {
 
     private fun session(now: () -> Long = { 0 }) = ServeSession(origin, OkHttpClient(), store, now) { signedOut++ }
     private fun ok(body: String) = MockResponse().setBody(body)
-    private fun pair(n: Int, expires: String = "2099-01-01T00:00:00Z") =
-        """{"token":"hc_sess_$n","expires_at":"$expires","refresh_token":"hc_ref_$n","refresh_expires_at":"2099-02-01T00:00:00Z"}"""
+    private fun pair(n: Int, expires: String = "2099-01-01T00:00:00Z", of: String? = "s-1") =
+        """{${of?.let { "\"server_id\":\"$it\"," }.orEmpty()}"token":"hc_sess_$n","expires_at":"$expires","refresh_token":"hc_ref_$n","refresh_expires_at":"2099-02-01T00:00:00Z"}"""
+    /** What the device kept of [pair] once the server had named whom it is for. */
+    private fun kept(n: Int, expires: String = "2099-01-01T00:00:00Z", of: String? = "s-1") = json.decodeFromString<Credentials>(pair(n, expires, of)).copy(heldFor = "7")
+    /** The signed-in account, as the server that issued [pair] tells it. */
+    private val me = """{"id":7,"server":{"id":"s-1","name":"PC"}}"""
 
     @Test fun `sign-in asks for a token and sends no credential`() = runBlocking {
         server.enqueue(ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}"""))
@@ -53,9 +57,125 @@ class ServeSessionTest {
 
     @Test fun `a remembered sign-in is stored and picked up by the next run`() = runBlocking {
         server.enqueue(ok(pair(1)))
-        session().signIn("manu", "secret", remember = true)
+        val first = session()
+        first.signIn("manu", "secret", remember = true)
+        // It is written down once the server has named whom it is for.
+        assertNull(store.load(origin))
+        assertTrue(first.isFor("7"))
         assertEquals("hc_ref_1", store.load(origin)?.refreshToken)
         assertTrue(session().signedIn)
+    }
+
+    @Test fun `a sign-in from a server too old to say which it is is kept as before, and ends when what answers for it says which server it is`() = runBlocking {
+        server.enqueue(ok(pair(1, of = null)))
+        val session = session()
+        session.signIn("manu", "secret", remember = true)
+        session.isFor("7")
+        assertEquals(listOf(true, true, null), listOf(session.signedIn, session.isRemembered, session.serverId))
+        assertEquals("hc_ref_1", store.load(origin)?.refreshToken)
+        // Its renewal is taken from one that still does not say, as it always was.
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(ok(pair(2, of = null)))
+        server.enqueue(ok("{}"))
+        assertEquals(200, session().call("/api/state").status)
+        assertEquals(listOf("hc_ref_2", null), listOf(store.load(origin)?.refreshToken, store.load(origin)?.serverId))
+        // A server ends every sign-in when it first takes an ID. One that renews this one and says which it is is not
+        // the server signed in to, and neither is one that tells the account so.
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(ok(pair(3)))
+        val renewed = session()
+        assertEquals(401, renewed.call("/api/state").status)
+        assertEquals(listOf(false, true, null), listOf(renewed.signedIn, renewed.strayed, store.load(origin)))
+        store.save(origin, kept(4, of = null))
+        server.enqueue(ok(me))
+        val told = session()
+        assertTrue(try { ServeClient(told).user(); false } catch (_: SignInRequired) { true })
+        assertEquals(listOf(false, true, null), listOf(told.signedIn, told.strayed, store.load(origin)))
+    }
+
+    @Test fun `a renewal answered by another server ends the sign-in, and what it issued is not used`() {
+        // One that no longer says which it is is not the one that did.
+        for (other in listOf("s-2", null)) runBlocking {
+            val before = server.requestCount
+            store.save(origin, kept(1))
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(ok(pair(2, of = other)))
+            val session = session()
+            assertEquals("s-1", session.serverId)
+            assertEquals("$other", 401, session.call("/api/state").status)
+            assertEquals("$other", listOf(false, true, null), listOf(session.signedIn, session.strayed, session.serverId))
+            assertNull(store.load(origin))
+            // The request was not repeated with the other server's token.
+            assertEquals(2, server.requestCount - before)
+            server.takeRequest(); server.takeRequest()
+            // Signing in afresh is with whichever server answers, and is kept as that.
+            server.enqueue(ok(pair(3, of = other)))
+            session.signIn("manu", "secret", remember = true)
+            session.isFor("7")
+            assertEquals(listOf(true, false, other), listOf(session.signedIn, session.strayed, store.load(origin)?.serverId))
+            server.takeRequest()
+        }
+        assertEquals(2, signedOut)
+    }
+
+    @Test fun `an account told by another server than the one signed in to ends the sign-in before anything else is asked`() = runBlocking {
+        for (odd in listOf("""{"id":7,"server":{"id":"s-2","name":"PC"}}""", """{"id":7}""", """{"id":7,"server":{"name":"PC"}}""")) {
+            val before = server.requestCount
+            store.save(origin, kept(1))
+            server.enqueue(ok(odd))
+            val session = session()
+            val refused = try { ServeClient(session).companies(); null } catch (e: SignInRequired) { e }
+            assertTrue(odd, refused != null)
+            assertEquals(odd, listOf(false, true, 1), listOf(session.signedIn, session.strayed, server.requestCount - before))
+            assertNull(store.load(origin))
+        }
+        // The one signed in to says which it is and what it is called; a company says what it is known by for good.
+        store.save(origin, kept(1))
+        server.enqueue(ok(me))
+        server.enqueue(ok("""{"companies":[{"id":"acme","name":"Acme","uid":"u-1"},{"id":"old","name":"Old"}]}"""))
+        val client = ServeClient(session())
+        assertEquals(ServerSaid("s-1", "PC"), client.server())
+        assertEquals(listOf(CompanyEntry("acme", "Acme", "u-1"), CompanyEntry("old", "Old")), client.companies())
+        // One too old to say is not asked to: the sign-in with it names no server either.
+        store.clear(origin)
+        server.enqueue(ok(pair(4, of = null)))
+        server.enqueue(ok("""{"id":7}"""))
+        val old = session()
+        old.signIn("manu", "secret", remember = false)
+        assertNull(ServeClient(old).server())
+        assertTrue(old.signedIn)
+    }
+
+    @Test fun `a sign-in is held to the person it was made for, also when renewed, and ends where the server names another`() = runBlocking {
+        // One kept by a version that did not note whom it was for is not taken up: it is let go of, and nothing is sent with it.
+        store.save(origin, json.decodeFromString<Credentials>(pair(9)))
+        val legacy = session()
+        assertEquals(listOf(false, true, null), listOf(legacy.signedIn, legacy.unheld, store.load(origin)))
+        server.enqueue(MockResponse().setResponseCode(401))
+        legacy.call("/api/company-registry")
+        assertNull(server.takeRequest().getHeader("Authorization"))
+        assertEquals(0, signedOut)
+        // Signed in anew, it is kept once the server has named the person, and taken up by the next run as theirs.
+        server.enqueue(ok(pair(1)))
+        server.enqueue(ok(me))
+        val first = session()
+        first.signIn("manu", "secret", remember = true)
+        assertEquals(listOf(false, null), listOf(first.unheld, store.load(origin)))
+        assertEquals("7", ServeClient(first).user())
+        assertEquals("7", store.load(origin)?.heldFor)
+        assertEquals(listOf(true, false), session().let { listOf(it.signedIn, it.unheld) })
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(ok(pair(2)))
+        server.enqueue(ok("{}"))
+        first.call("/api/company-registry")
+        assertEquals(listOf("hc_ref_2", "7"), store.load(origin)?.let { listOf(it.refreshToken, it.heldFor) })
+        // Started again, the same server names somebody else for it. The server is the same, so it is not said to be another.
+        server.enqueue(ok("""{"id":8,"server":{"id":"s-1","name":"PC"}}"""))
+        val next = session()
+        val before = signedOut to server.requestCount
+        val refused = try { ServeClient(next).companies(); null } catch (e: SignInRequired) { e }
+        assertTrue(refused != null)
+        assertEquals(listOf(false, false, null, before.first + 1, before.second + 1), listOf(next.signedIn, next.strayed, store.load(origin), signedOut, server.requestCount))
     }
 
     @Test fun `asking to be remembered where no one is still signs in, for this run only, and a sign-in can be let go of unasked`() = runBlocking {
@@ -204,7 +324,7 @@ class ServeSessionTest {
     }
 
     @Test fun `a refused request renews once and is repeated with the new token`() = runBlocking {
-        store.save(origin, json.decodeFromString(pair(1)))
+        store.save(origin, kept(1))
         server.enqueue(MockResponse().setResponseCode(401))
         server.enqueue(ok(pair(2)))
         server.enqueue(ok("""{"id":7}"""))
@@ -221,7 +341,7 @@ class ServeSessionTest {
     }
 
     @Test fun `a refused renewal signs out and forgets the device`() = runBlocking {
-        store.save(origin, json.decodeFromString(pair(1)))
+        store.save(origin, kept(1))
         server.enqueue(MockResponse().setResponseCode(401))
         server.enqueue(MockResponse().setResponseCode(401))
         val session = session()
@@ -242,7 +362,7 @@ class ServeSessionTest {
     }
 
     @Test fun `a token about to expire is renewed before the request`() = runBlocking {
-        store.save(origin, json.decodeFromString(pair(1, expires = "2030-01-01T00:00:30Z")))
+        store.save(origin, kept(1, expires = "2030-01-01T00:00:30Z"))
         server.enqueue(ok(pair(2)))
         server.enqueue(ok("{}"))
         session(now = { java.time.Instant.parse("2030-01-01T00:00:00Z").toEpochMilli() }).call("/api/state")
@@ -251,7 +371,7 @@ class ServeSessionTest {
     }
 
     @Test fun `requests refused together renew only once`() = runBlocking {
-        store.save(origin, json.decodeFromString(pair(1)))
+        store.save(origin, kept(1))
         val refreshes = AtomicInteger()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when {
@@ -267,7 +387,7 @@ class ServeSessionTest {
     }
 
     @Test fun `sign-out forgets the credential even when Serve is gone`() = runBlocking {
-        store.save(origin, json.decodeFromString(pair(1)))
+        store.save(origin, kept(1))
         val session = session()
         server.shutdown()
         session.signOut()
@@ -276,8 +396,8 @@ class ServeSessionTest {
     }
 
     @Test fun `the client marks reads with the signed-in account`() = runBlocking {
-        store.save(origin, json.decodeFromString(pair(1)))
-        server.enqueue(ok("""{"id":7}"""))
+        store.save(origin, kept(1))
+        server.enqueue(ok(me))
         server.enqueue(ok("""{"companies":[{"id":"headcount","name":"Headcount development"}]}"""))
         val companies = ServeClient(session()).companies()
         assertEquals(listOf(CompanyEntry("headcount", "Headcount development")), companies)
@@ -288,9 +408,9 @@ class ServeSessionTest {
     }
 
     @Test fun `no company is an answer, and a list the server did not give is not read as none`() = runBlocking {
-        store.save(origin, json.decodeFromString(pair(1)))
+        store.save(origin, kept(1))
         val client = ServeClient(session())
-        server.enqueue(ok("""{"id":7}"""))
+        server.enqueue(ok(me))
         server.enqueue(ok("""{"companies":[]}"""))
         assertEquals(emptyList<CompanyEntry>(), client.companies())
         for (odd in listOf("""{}""", """{"companies":null}""", """{"companies":"none"}""", """{"companies":[{"id":"a"}]}""", """[]""", "<html>Bad gateway</html>")) {
