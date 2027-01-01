@@ -84,6 +84,57 @@ internal suspend fun linkRepository(client: ServeClient, company: String?, slug:
     })
 }
 
+/**
+ * Who may sign in to the server and what they may open: two pages for an administrator of it, which Serve checks on
+ * every request. [ask] asks Serve itself with a POST of a body at a path, as Serve wants to know who asks for all that
+ * is the server's own. The pages need no company, so one who works in none is shown them too; a person of a company
+ * is named by number.
+ */
+fun accessPages(ask: suspend (String, JsonObject) -> JsonElement): List<SettingsPage> = listOf(
+    SettingsPage("users", "Server", "Users", "Who can sign in to this Serve. What they can open is set under Company access.") {
+        val read = ask("/api/serve/admin", JsonObject(emptyMap()))
+        listOf(Section(fields = listOf(Field.Table("Users",
+            read.list("users").map { user ->
+                Row(user.text("id"), user.text("username"), listOfNotNull(user.text("display_name").ifEmpty { null }, user.text("email").ifEmpty { null },
+                    listOfNotNull("administrator".takeIf { user.flag("is_server_admin") }, if (user.has("disabled_at")) "disabled" else "active").joinToString(" · ")))
+            },
+            listOf(
+                RowAction("Disable or enable", confirm = "Change whether this user can sign in? Disabling signs them out everywhere.") { row ->
+                    val disabled = read.list("users").firstOrNull { it.text("id") == row.id }?.has("disabled_at") == true
+                    ask("/api/serve/admin/users/disabled", buildJsonObject { put("user_id", id(row.id)); put("disabled", !disabled) })
+                },
+                RowAction("Revoke tokens", danger = true, confirm = "Revoke every access token of this user?") { row -> ask("/api/serve/admin/tokens/revoke", buildJsonObject { put("user_id", id(row.id)) }) }),
+            add = Field.Form("New user", listOf(Input.Text("username", "Signs in as"), Input.Text("display_name", "Name"), Input.Text("email", "Email (optional)"),
+                Input.Text("password", "Password, 12 or more", secret = true)), submit = "Make the user") { made ->
+                ask("/api/serve/admin/users", buildJsonObject {
+                    put("username", made["username"].orEmpty().trim()); put("display_name", made["display_name"].orEmpty().trim()); put("password", made["password"].orEmpty())
+                    made["email"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("email", it) }
+                })
+                null
+            }))))
+    },
+    SettingsPage("grants", "Server", "Company access", "Which companies a user may open, and which person of the company they are in it.") {
+        val read = ask("/api/serve/admin", JsonObject(emptyMap()))
+        val users = read.list("users").associate { it.text("id") to it.text("username") }
+        val companies = read.list("companies").associate { it.text("id") to it.text("name") }
+        listOf(Section(fields = listOf(Field.Table("Access",
+            read.list("grants").map { grant ->
+                Row(grant.text("user_id") + "|" + grant.text("company_id"), users[grant.text("user_id")] ?: "user ${grant.text("user_id")}",
+                    listOf("May open " + (companies[grant.text("company_id")] ?: grant.text("company_id")), "As person ${grant.text("staff_id")} of it"))
+            },
+            listOf(RowAction("Remove", danger = true, confirm = "Remove this access? The user can no longer open the company.") { row ->
+                ask("/api/serve/admin/grants/revoke", buildJsonObject { put("user_id", id(row.id.substringBefore('|'))); put("company_id", row.id.substringAfter('|')) })
+            }),
+            add = Field.Form("Give access", listOf(
+                Input.Choice("user", "User", read.list("users").filter { !it.has("disabled_at") }.map { it.text("id") to it.text("username") }),
+                Input.Choice("company", "Company", companies.map { it.key to it.value }),
+                Input.Text("handle", "As which person of it (their handle)")), submit = "Give access") { made ->
+                ask("/api/serve/admin/grants", buildJsonObject { put("user_id", id(made["user"].orEmpty())); put("company_id", made["company"].orEmpty()); put("staff_handle", made["handle"].orEmpty().trim().removePrefix("@")) })
+                null
+            }))))
+    },
+)
+
 internal fun companyPages(client: ServeClient, company: String?, companyName: String, admin: Boolean, ago: (String) -> String, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): List<SettingsPage> {
 
     /** [claude] holds what was chosen of Claude Code's memories while the page is open. */
@@ -247,52 +298,8 @@ internal fun companyPages(client: ServeClient, company: String?, companyName: St
         },
     )
 
-    // Who may sign in and what they may open: for an administrator of the server only, which Serve checks on every request.
-    // Asked with a POST, as Serve wants to know who asks for all that is the server's own.
-    val ofServer = if (!admin) emptyList() else listOf(
-        SettingsPage("users", "Server", "Users", "Who can sign in to this Serve. What they can open is set under Company access.") {
-            val read = client.ask("/api/serve/admin", JsonObject(emptyMap()))
-            listOf(Section(fields = listOf(Field.Table("Users",
-                read.list("users").map { user ->
-                    Row(user.text("id"), user.text("username"), listOfNotNull(user.text("display_name").ifEmpty { null }, user.text("email").ifEmpty { null },
-                        listOfNotNull("administrator".takeIf { user.flag("is_server_admin") }, if (user.has("disabled_at")) "disabled" else "active").joinToString(" · ")))
-                },
-                listOf(
-                    RowAction("Disable or enable", confirm = "Change whether this user can sign in? Disabling signs them out everywhere.") { row ->
-                        val disabled = read.list("users").firstOrNull { it.text("id") == row.id }?.has("disabled_at") == true
-                        client.ask("/api/serve/admin/users/disabled", buildJsonObject { put("user_id", id(row.id)); put("disabled", !disabled) })
-                    },
-                    RowAction("Revoke tokens", danger = true, confirm = "Revoke every access token of this user?") { row -> client.ask("/api/serve/admin/tokens/revoke", buildJsonObject { put("user_id", id(row.id)) }) }),
-                add = Field.Form("New user", listOf(Input.Text("username", "Signs in as"), Input.Text("display_name", "Name"), Input.Text("email", "Email (optional)"),
-                    Input.Text("password", "Password, 12 or more", secret = true)), submit = "Make the user") { made ->
-                    client.ask("/api/serve/admin/users", buildJsonObject {
-                        put("username", made["username"].orEmpty().trim()); put("display_name", made["display_name"].orEmpty().trim()); put("password", made["password"].orEmpty())
-                        made["email"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("email", it) }
-                    })
-                    null
-                }))))
-        },
-        SettingsPage("grants", "Server", "Company access", "Which companies a user may open, and which person of the company they are in it.") {
-            val read = client.ask("/api/serve/admin", JsonObject(emptyMap()))
-            val users = read.list("users").associate { it.text("id") to it.text("username") }
-            val companies = read.list("companies").associate { it.text("id") to it.text("name") }
-            listOf(Section(fields = listOf(Field.Table("Access",
-                read.list("grants").map { grant ->
-                    Row(grant.text("user_id") + "|" + grant.text("company_id"), users[grant.text("user_id")] ?: "user ${grant.text("user_id")}",
-                        listOf("May open " + (companies[grant.text("company_id")] ?: grant.text("company_id")), "As person ${grant.text("staff_id")} of it"))
-                },
-                listOf(RowAction("Remove", danger = true, confirm = "Remove this access? The user can no longer open the company.") { row ->
-                    client.ask("/api/serve/admin/grants/revoke", buildJsonObject { put("user_id", id(row.id.substringBefore('|'))); put("company_id", row.id.substringAfter('|')) })
-                }),
-                add = Field.Form("Give access", listOf(
-                    Input.Choice("user", "User", read.list("users").filter { !it.has("disabled_at") }.map { it.text("id") to it.text("username") }),
-                    Input.Choice("company", "Company", companies.map { it.key to it.value }),
-                    Input.Text("handle", "As which person of it (their handle)")), submit = "Give access") { made ->
-                    client.ask("/api/serve/admin/grants", buildJsonObject { put("user_id", id(made["user"].orEmpty())); put("company_id", made["company"].orEmpty()); put("staff_handle", made["handle"].orEmpty().trim().removePrefix("@")) })
-                    null
-                }))))
-        },
-    )
+    // Who may sign in and what they may open: for an administrator of the server only.
+    val ofServer = if (!admin) emptyList() else accessPages { path, body -> client.ask(path, body) }
 
     val updates = ServerUpdates({ path, body -> client.ask(path, body) }).page
     // The options a server was started with, where it cannot change them while it runs. They are the server's own; one

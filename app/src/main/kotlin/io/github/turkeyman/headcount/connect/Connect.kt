@@ -37,7 +37,12 @@ import androidx.compose.ui.unit.dp
 import io.github.turkeyman.headcount.core.model.Tone
 import io.github.turkeyman.headcount.AppModel
 import io.github.turkeyman.headcount.core.serve.NewCompany
+import io.github.turkeyman.headcount.Workspace
+import io.github.turkeyman.headcount.core.settings.SettingsPage
 import io.github.turkeyman.headcount.shell.NewCompanyScreen
+import io.github.turkeyman.headcount.shell.SettingsIndex
+import io.github.turkeyman.headcount.shell.SettingsPageScreen
+import io.github.turkeyman.headcount.ui.IconButton
 import io.github.turkeyman.headcount.theme.Dim
 import io.github.turkeyman.headcount.theme.Hc
 import io.github.turkeyman.headcount.ui.Button
@@ -67,6 +72,14 @@ fun ConnectScreen(model: AppModel) {
         return
     }
 
+    // So do the pages of who may sign in and what each may open. Closing them looks for a company again.
+    var access by remember { mutableStateOf<List<SettingsPage>?>(null) }
+    val unsaved = remember { Workspace() }
+    access?.let { pages ->
+        AccessScreen(pages, unsaved) { access = null; scope.launch { model.tryAgain() } }
+        return
+    }
+
     Column(Modifier.fillMaxSize().background(c.panel).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime)).verticalScroll(rememberScrollState()).padding(Dim.pad),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(Modifier.padding(top = 24.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -90,9 +103,11 @@ fun ConnectScreen(model: AppModel) {
                 // No company of this server is theirs: they are told so, and not shown into a workspace with nothing in it.
                 if (serve.companies.isEmpty()) {
                     T(NewCompany.NONE, style = Hc.type.strong)
-                    T(NewCompany.none(serve.origin, serve.mayAdd), style = Hc.type.small, color = c.ink2, lines = 8)
+                    T(NewCompany.none(serve.origin, serve.mayAdd, serve.admin), style = Hc.type.small, color = c.ink2, lines = 8)
                     if (serve.mayAdd) Button("Add a company", Modifier.fillMaxWidth(), primary = true, enabled = !model.busy) { adding = model.firstCompany() }
-                    Button(if (model.busy) "Looking…" else "Try again", Modifier.fillMaxWidth(), primary = !serve.mayAdd, enabled = !model.busy) { scope.launch { model.tryAgain() } }
+                    // An administrator of the server can give themselves a company that is there: who may open what is theirs to say.
+                    if (serve.admin) Button("Users and access", Modifier.fillMaxWidth(), primary = !serve.mayAdd, enabled = !model.busy) { access = model.serverAccess() }
+                    Button(if (model.busy) "Looking…" else "Try again", Modifier.fillMaxWidth(), primary = !serve.admin, enabled = !model.busy) { scope.launch { model.tryAgain() } }
                 }
                 serve.companies.forEach { entry -> Button("Open ${entry.name}", Modifier.fillMaxWidth(), enabled = !model.busy) { scope.launch { model.openCompany(entry) } } }
                 Button("Sign out", Modifier.fillMaxWidth(), enabled = !model.busy) { scope.launch { model.signOut() } }
@@ -139,5 +154,29 @@ fun ConnectScreen(model: AppModel) {
         T("OR LOOK AROUND", style = Hc.type.heading, color = c.ink3)
         T("A made-up company with a full team, so every screen has something in it. Nothing is saved.", style = Hc.type.small, color = c.ink2, lines = 3)
         Button("Open the sample company", Modifier.fillMaxWidth()) { model.openSample() }
+    }
+}
+
+/**
+ * Who may sign in to the server and what each may open, for an administrator of it who works in no company and so has
+ * no settings to find them in. The pages are those the settings of a company show. What is typed on one and not saved
+ * is kept in [unsaved] while this screen is open.
+ */
+@Composable
+private fun AccessScreen(pages: List<SettingsPage>, unsaved: Workspace, onClose: () -> Unit) {
+    val c = Hc.colors
+    var open by remember { mutableStateOf<String?>(null) }
+    pages.firstOrNull { it.id == open }?.let { page ->
+        SettingsPageScreen(page, unsaved) { open = null }
+        return
+    }
+    androidx.activity.compose.BackHandler(onBack = onClose)
+    Column(Modifier.fillMaxSize().background(c.surface).windowInsetsPadding(WindowInsets.systemBars)) {
+        Row(Modifier.fillMaxWidth().background(c.panel).heightIn(min = Dim.bar), verticalAlignment = Alignment.CenterVertically) {
+            IconButton("back", "Back", onTap = onClose)
+            T("Users and access", style = Hc.type.strong)
+        }
+        Line(strong = true)
+        Column(Modifier.verticalScroll(rememberScrollState())) { SettingsIndex(pages) { open = it.id } }
     }
 }

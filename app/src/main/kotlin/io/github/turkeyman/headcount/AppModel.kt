@@ -19,6 +19,8 @@ import io.github.turkeyman.headcount.core.sample.SampleCompany
 import io.github.turkeyman.headcount.core.serve.CompanyEntry
 import io.github.turkeyman.headcount.core.serve.NewCompany
 import io.github.turkeyman.headcount.core.serve.ServerCompanies
+import io.github.turkeyman.headcount.core.serve.accessPages
+import io.github.turkeyman.headcount.core.settings.SettingsPage
 import io.github.turkeyman.headcount.core.serve.ServeAddress
 import io.github.turkeyman.headcount.core.serve.LiveCompany
 import io.github.turkeyman.headcount.core.serve.Notebook
@@ -44,10 +46,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         data object None : Serve
         data class Found(val origin: String) : Serve
         /**
-         * [companies] are those the person may open. With none, [mayAdd] is whether they may add one to the server, and
-         * [username] what they sign in with, to be called by in it.
+         * [companies] are those the person may open. With none, [mayAdd] is whether they may add one to the server,
+         * [username] what they sign in with, to be called by in it, and [admin] whether they are an administrator of the
+         * server, who can give themselves one that is there.
          */
-        data class SignedIn(val origin: String, val user: String, val companies: List<CompanyEntry>, val mayAdd: Boolean = false, val username: String = "") : Serve
+        data class SignedIn(val origin: String, val user: String, val companies: List<CompanyEntry>, val mayAdd: Boolean = false, val username: String = "", val admin: Boolean = false) : Serve
     }
 
     private val preferences = application.getSharedPreferences("app", Context.MODE_PRIVATE)
@@ -115,6 +118,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** The form that adds a company for someone signed in who has none yet, and is its first person. */
     fun firstCompany(): NewCompany? = client?.let { of -> (serve as? Serve.SignedIn)?.let { NewCompany(companies(of), it.username, first = true) } }
+
+    /** Who may sign in to the server and what each may open, for an administrator of it who works in no company; null where nobody is signed in. */
+    fun serverAccess(): List<SettingsPage>? = client?.let { of -> accessPages { path, body -> of.ask(path, body) } }
 
     /** Reads again what the signed-in person may open: they may have been given a company meanwhile. */
     suspend fun tryAgain() = attempt { session?.let { arrive(it) } }
@@ -220,9 +226,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         this.client = client
         val user = client.user()
         val may = client.companies()
-        // One with no company is told so, and whether they may add one: see the connect screen.
-        val mayAdd = may.isEmpty() && companies(client).mayAdd()
-        return Serve.SignedIn(session.origin, user, may, mayAdd, if (mayAdd) client.username() else "")
+        // One with no company is told so, and whether they administer the server and may add one: see the connect screen.
+        val admin = if (may.isEmpty()) companies(client).administers() else null
+        val mayAdd = admin == true
+        return Serve.SignedIn(session.origin, user, may, mayAdd, if (mayAdd) client.username() else "", admin != null)
     }
 
     /** Runs one thing asked for, showing that it is under way and, if it fails, why. True when it worked. */
