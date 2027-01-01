@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import io.github.turkeyman.headcount.core.model.Tone
 import io.github.turkeyman.headcount.AppModel
 import io.github.turkeyman.headcount.core.serve.NewCompany
+import io.github.turkeyman.headcount.core.serve.NoUsers
 import io.github.turkeyman.headcount.shell.NewCompanyScreen
 import io.github.turkeyman.headcount.theme.Dim
 import io.github.turkeyman.headcount.theme.Hc
@@ -101,29 +102,37 @@ fun ConnectScreen(model: AppModel) {
             }
             // Serve found: who are you.
             serve is AppModel.Serve.Found -> {
-                T("SIGN IN", style = Hc.type.heading, color = c.ink3)
+                val noUsers = serve.noUsers
+                T(if (noUsers != null) "YOUR SERVE" else "SIGN IN", style = Hc.type.heading, color = c.ink3)
                 Row(Modifier.fillMaxWidth().tap(label = "Change address") { model.forgetServe() }, verticalAlignment = Alignment.CenterVertically) {
                     T(serve.origin, Modifier.weight(1f), Hc.type.mono)
                     T("Change", style = Hc.type.small, color = c.accent)
                 }
-                Field(login, { login = it }, "Username or email", keyboard = KeyboardOptions(keyboardType = KeyboardType.Email))
-                Field(password, { password = it }, "Password", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), visual = PasswordVisualTransformation())
-                Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap { remember = !remember }, verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(22.dp).border(Dim.line, c.lineStrong, Shape).background(if (remember) c.selected else c.raised, Shape), contentAlignment = Alignment.Center) {
-                        if (remember) Icon("check", c.selectedInk, size = 16.dp)
+                // Nobody can sign in to a Serve with no users: it is said, with what to do, in place of asking who they are.
+                if (noUsers != null) {
+                    T(NoUsers.TITLE, style = Hc.type.strong, lines = 2)
+                    T(noUsers, style = Hc.type.small, color = c.ink2, lines = 8)
+                    Button(if (model.busy) "Looking…" else "Try again", Modifier.fillMaxWidth(), primary = true, enabled = !model.busy) { scope.launch { model.usersAgain() } }
+                } else {
+                    Field(login, { login = it }, "Username or email", keyboard = KeyboardOptions(keyboardType = KeyboardType.Email))
+                    Field(password, { password = it }, "Password", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), visual = PasswordVisualTransformation())
+                    Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap { remember = !remember }, verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(22.dp).border(Dim.line, c.lineStrong, Shape).background(if (remember) c.selected else c.raised, Shape), contentAlignment = Alignment.Center) {
+                            if (remember) Icon("check", c.selectedInk, size = 16.dp)
+                        }
+                        Column(Modifier.padding(start = 12.dp)) {
+                            T("Remember me on this phone")
+                            T("Kept in the phone's keystore until you sign out", style = Hc.type.small, color = c.ink2)
+                        }
                     }
-                    Column(Modifier.padding(start = 12.dp)) {
-                        T("Remember me on this phone")
-                        T("Kept in the phone's keystore until you sign out", style = Hc.type.small, color = c.ink2)
+                    // After too many wrong passwords a Serve says how long to wait, and answers nothing sooner: the button waits with it.
+                    var clock by remember { mutableStateOf(System.currentTimeMillis()) }
+                    val wait = ((model.signInFrom - clock + 999) / 1000).coerceAtLeast(0)
+                    LaunchedEffect(model.signInFrom) { while (System.currentTimeMillis() < model.signInFrom) { clock = System.currentTimeMillis(); delay(500) }; clock = System.currentTimeMillis() }
+                    Button(if (model.busy) "Signing in…" else if (wait > 0) "Try again in ${if (wait >= 120) "${(wait + 59) / 60} min" else "$wait s"}" else "Sign in", Modifier.fillMaxWidth(), primary = true,
+                        enabled = !model.busy && wait == 0L && login.isNotBlank() && password.isNotEmpty()) {
+                        scope.launch { if (model.signIn(login.trim(), password, remember)) password = "" }
                     }
-                }
-                // After too many wrong passwords a Serve says how long to wait, and answers nothing sooner: the button waits with it.
-                var clock by remember { mutableStateOf(System.currentTimeMillis()) }
-                val wait = ((model.signInFrom - clock + 999) / 1000).coerceAtLeast(0)
-                LaunchedEffect(model.signInFrom) { while (System.currentTimeMillis() < model.signInFrom) { clock = System.currentTimeMillis(); delay(500) }; clock = System.currentTimeMillis() }
-                Button(if (model.busy) "Signing in…" else if (wait > 0) "Try again in ${if (wait >= 120) "${(wait + 59) / 60} min" else "$wait s"}" else "Sign in", Modifier.fillMaxWidth(), primary = true,
-                    enabled = !model.busy && wait == 0L && login.isNotBlank() && password.isNotEmpty()) {
-                    scope.launch { if (model.signIn(login.trim(), password, remember)) password = "" }
                 }
             }
             // Where is Serve.

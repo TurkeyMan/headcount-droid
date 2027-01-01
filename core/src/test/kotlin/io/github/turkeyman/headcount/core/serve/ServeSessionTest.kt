@@ -287,6 +287,34 @@ class ServeSessionTest {
         assertEquals("7", registry.getHeader("X-Headcount-User"))
     }
 
+    @Test fun `a server that says it has no users is said to have none, with what to do, and any other answer leaves the sign-in to tell`() = runBlocking {
+        val port = server.port
+        // The server of this test is on this computer. One that offers to be set up is set up there, at the port it runs on, and not from the phone.
+        server.enqueue(ok("""{"bootstrapped":false,"setup":true,"remember_allowed":true}"""))
+        assertEquals("Its first user is made on the computer it runs on. Open http://127.0.0.1:$port/app/ there.", session().noUsers())
+        server.takeRequest().let { assertEquals(listOf("GET", "/api/auth/status", null), listOf(it.method, it.path, it.getHeader("Authorization"))) }
+        // One that refuses has a company already, and no sign-in to it.
+        server.enqueue(ok("""{"bootstrapped":false,"setup":false}"""))
+        assertEquals("It has a company already, so its first user is made from a terminal on its computer. Stop the server, then run: headcount auth-bootstrap", session().noUsers())
+        // A server from before any could be set up says nothing of it.
+        for (old in listOf("""{"bootstrapped":false}""", """{"bootstrapped":false,"setup":null}""", """{"bootstrapped":false,"setup":"false"}""")) { server.enqueue(ok(old)); assertEquals(old, "It is too old to make its first one here. Update the server.", session().noUsers()) }
+        // One that has users, says something else, cannot be read or refuses is asked to sign in as before.
+        for (other in listOf("""{"bootstrapped":true,"setup":false}""", """{"bootstrapped":"false"}""", """{"bootstrapped":null}""", """{}""", """[]""", "<html>Bad gateway</html>", "")) { server.enqueue(ok(other)); assertNull(other, session().noUsers()) }
+        for (status in listOf(401, 404, 500)) { server.enqueue(MockResponse().setResponseCode(status).setBody("""{"bootstrapped":false,"setup":false}""")); assertNull(status.toString(), session().noUsers()) }
+        // So is one that says nothing, as one open to the internet does, and one that is not there: neither is waited on for long.
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        assertNull(session().noUsers(within = 300))
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START))
+        assertNull(session().noUsers(within = 300))
+        // Reached from elsewhere, its first user is made on its own computer: at the port it runs on, where the address says it.
+        assertEquals("Its first user is made on the computer it runs on. Open http://127.0.0.1:4780/app/ there.", NoUsers.says("http://192.168.1.20:4780", false))
+        assertEquals("Its first user is made on the computer it runs on. Open its page there, at http://127.0.0.1 and the port it runs on.", NoUsers.says("https://headcount.example.com", false))
+        // On the computer the phone is plugged into: one that refuses has a company already; one that offers to be set up is set up there, not from the phone.
+        for (own in listOf("http://localhost:4780", "http://127.0.0.1:4780", "http://[::1]:4780")) assertEquals(own, "It has a company already, so its first user is made from a terminal on its computer. Stop the server, then run: headcount auth-bootstrap", NoUsers.says(own, false))
+        assertEquals("Its first user is made on the computer it runs on. Open http://127.0.0.1:4780/app/ there.", NoUsers.says("http://localhost:4780", true))
+        assertEquals("It is too old to make its first one here. Update the server.", NoUsers.says("http://localhost:4780", null))
+    }
+
     @Test fun `no company is an answer, and a list the server did not give is not read as none`() = runBlocking {
         store.save(origin, json.decodeFromString(pair(1)))
         val client = ServeClient(session())

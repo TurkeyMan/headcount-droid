@@ -42,7 +42,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** How far connecting to a Serve has got. */
     sealed interface Serve {
         data object None : Serve
-        data class Found(val origin: String) : Serve
+        /** [noUsers] says what to do where the Serve has no users yet, and so nobody to sign in as. */
+        data class Found(val origin: String, val noUsers: String? = null) : Serve
         /**
          * [companies] are those the person may open. With none, [mayAdd] is whether they may add one to the server, and
          * [username] what they sign in with, to be called by in it.
@@ -154,9 +155,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Takes what was typed as the address of a Serve and offers sign-in there. A name typed without a port is first
-     * asked where its Serve is, as the web client at that name publishes it. Nothing is asked of the Serve itself: one
-     * open to the internet answers nobody but a sign-in, so the sign-in is what finds it. A remembered sign-in for it
-     * is taken up at once; if the Serve cannot be reached, the sign-in form stays to try again.
+     * asked where its Serve is, as the web client at that name publishes it. The sign-in form does not wait on the Serve
+     * itself: one open to the internet answers nobody but a sign-in, so the sign-in is what finds it. A remembered
+     * sign-in for it is taken up at once; if the Serve cannot be reached, the sign-in form stays to try again. A Serve
+     * that says meanwhile that it has no users is shown as that in place of the form.
      */
     suspend fun findServe(typed: String) = attempt {
         // A Serve that came of a bare name before still did: it is found again as it was, and reached with the same check.
@@ -167,8 +169,17 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         session = found
         preferences.edit().putString("address", origin).putBoolean("published", located.published).putBoolean("elsewhere", located.elsewhere).apply()
         serve = Serve.Found(origin)
-        if (found.signedIn) try { arrive(found) } catch (_: SignInRequired) {}
+        if (found.signedIn) try { arrive(found) } catch (_: SignInRequired) {} else viewModelScope.launch { askUsers(found) }
     }
+
+    /** Asks the Serve whether it has users yet, and says so where it has none and its sign-in form is still what is shown. */
+    private suspend fun askUsers(of: ServeSession) {
+        val words = of.noUsers()
+        if (session === of && (serve as? Serve.Found)?.origin == of.origin) serve = Serve.Found(of.origin, words)
+    }
+
+    /** Asks again whether the Serve has its first user by now. */
+    suspend fun usersAgain() = attempt { session?.let { askUsers(it) } }
 
     /** True when signed in. */
     suspend fun signIn(login: String, password: String, remember: Boolean): Boolean = attempt {
