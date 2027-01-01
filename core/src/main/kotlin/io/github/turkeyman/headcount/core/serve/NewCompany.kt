@@ -32,9 +32,16 @@ class ServerCompanies(private val list: suspend () -> List<CompanyEntry>, privat
     /** Those the person may open now, which may be none; null where that could not be read in time. */
     private suspend fun now(): List<CompanyEntry>? = try { withTimeout(readMs) { list() } } catch (e: TimeoutCancellationException) { null } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
-    /** Whether this person may add a company to this server. An older one does not say, and cannot. */
-    suspend fun mayAdd(): Boolean = try { withTimeout(readMs) { ((ask("/api/serve/admin", JsonObject(emptyMap())) as? JsonObject)?.get("adds_companies") as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true } }
-        catch (e: TimeoutCancellationException) { false } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+    /**
+     * Whether this person is an administrator of this server: true where they may add a company to it as well, false
+     * where they may not, and null for one who is not, or where that could not be asked. An older server does not say
+     * that it takes a company, and cannot.
+     */
+    suspend fun administers(): Boolean? = try { withTimeout(readMs) { ((ask("/api/serve/admin", JsonObject(emptyMap())) as? JsonObject)?.get("adds_companies") as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true } }
+        catch (e: TimeoutCancellationException) { null } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+
+    /** Whether this person may add a company to this server. */
+    suspend fun mayAdd(): Boolean = administers() == true
 
     /**
      * Adds a company called [name], with this person as [handle] in it. Gives all they may open now, and the id of
@@ -148,9 +155,13 @@ class NewCompany(private val companies: ServerCompanies, val handle: String, val
         const val GO = "Add and open"
         /** The heading for someone signed in who works in no company of the server. */
         const val NONE = "No company yet"
-        /** What they are told, signed in to [server]: [mayAdd] is whether they may add a company to it themselves. */
-        fun none(server: String, mayAdd: Boolean): String =
-            if (mayAdd) "You are signed in to $server, but work in none of its companies. Add one of your own, or have another administrator give you one."
+        /**
+         * What they are told, signed in to [server]: [mayAdd] is whether they may add a company to it themselves, and
+         * [admin] whether they are an administrator of it, who can give themselves one that is there.
+         */
+        fun none(server: String, mayAdd: Boolean, admin: Boolean = mayAdd): String =
+            if (mayAdd) "You are signed in to $server, but work in none of its companies. Add one of your own, or give yourself access to one that is there."
+            else if (admin) "You are signed in to $server, but work in none of its companies. As an administrator of the server, you can give yourself access to one."
             else "You are signed in to $server, but have not been given a company there. Ask an administrator of the server for one."
         /** The most letters taken for the name and for the handle. */
         const val NAME_MOST = 200

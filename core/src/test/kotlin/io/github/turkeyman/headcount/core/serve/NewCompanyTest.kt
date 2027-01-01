@@ -1,5 +1,7 @@
 package io.github.turkeyman.headcount.core.serve
 
+import io.github.turkeyman.headcount.core.settings.Field
+import io.github.turkeyman.headcount.core.settings.Row
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -38,6 +40,37 @@ class NewCompanyTest {
         admin = { awaitCancellation() }; assertFalse(companies(readMs = 50).mayAdd())
     }
 
+    @Test fun `an administrator of the server is known as one whether or not it takes another company`() = runBlocking {
+        assertEquals(true, companies().administers())
+        // Any answer is an administrator's: the server gives none to anyone else. Only one that says it takes a company is offered one.
+        for (answer in listOf("""{}""", """{"adds_companies":"true"}""", """{"adds_companies":false}""", """{"users":[]}""", """[]""")) { admin = { answer }; assertEquals(answer, false, companies().administers()) }
+        // One who is refused is none, and where the server is out of reach or takes too long nobody is taken for one.
+        admin = { throw ServeRefused("Administrators only.", 403) }; assertNull(companies().administers())
+        admin = { throw ServeUnavailable("Could not reach Serve.") }; assertNull(companies().administers())
+        admin = { awaitCancellation() }; assertNull(companies(readMs = 50).administers())
+        assertEquals(listOf("/api/serve/admin" to "{}"), asked.distinct())
+    }
+
+    @Test fun `who may sign in and what each may open are asked of the server itself, with no company`() = runBlocking {
+        val sent = mutableListOf<Pair<String, String>>()
+        val pages = accessPages { path, body ->
+            sent += path to body.toString()
+            Json.parseToJsonElement("""{"users":[{"id":1,"username":"grace","display_name":"Grace","is_server_admin":true,"disabled_at":null},{"id":2,"username":"sam","display_name":"","disabled_at":"2026-01-01T00:00:00Z"}],
+                "grants":[{"user_id":2,"company_id":"acme","staff_id":4}],"companies":[{"id":"acme","name":"Acme"},{"id":"globex","name":"Globex"}]}""")
+        }
+        assertEquals(listOf("users" to "Users", "grants" to "Company access"), pages.map { it.id to it.title })
+        assertEquals(listOf("Server"), pages.map { it.scope }.distinct())
+        val users = pages[0].load().single().fields.single() as Field.Table
+        assertEquals(listOf(Row("1", "grace", listOf("Grace", "administrator · active")), Row("2", "sam", listOf("disabled"))), users.rows)
+        // With no company open, the person of a company is named by number.
+        val access = pages[1].load().single().fields.single() as Field.Table
+        assertEquals(listOf(Row("2|acme", "sam", listOf("May open Acme", "As person 4 of it"))), access.rows)
+        assertEquals(listOf("/api/serve/admin" to "{}"), sent.distinct())
+        // An administrator gives themselves a company that is there, as a person of it.
+        access.add!!.run(mapOf("user" to "1", "company" to "globex", "handle" to "@grace"))
+        assertEquals("/api/serve/admin/grants" to """{"user_id":1,"company_id":"globex","staff_handle":"grace"}""", sent.last())
+    }
+
     @Test fun `a company is added with the person in it, and is among those to open`() = runBlocking {
         val form = NewCompany(companies(), "ada")
         val made = form.add(" Globex ", " @grace ")!!
@@ -66,7 +99,10 @@ class NewCompanyTest {
     @Test fun `one who has no company yet is told so, and can add the first`() = runBlocking {
         assertEquals("No company yet", NewCompany.NONE)
         assertEquals("You are signed in to serve.example, but have not been given a company there. Ask an administrator of the server for one.", NewCompany.none("serve.example", mayAdd = false))
-        assertEquals("You are signed in to serve.example, but work in none of its companies. Add one of your own, or have another administrator give you one.", NewCompany.none("serve.example", mayAdd = true))
+        assertEquals("You are signed in to serve.example, but work in none of its companies. Add one of your own, or give yourself access to one that is there.", NewCompany.none("serve.example", mayAdd = true))
+        // An administrator of a server that takes no new company can still give themselves one that is there.
+        assertEquals("You are signed in to serve.example, but work in none of its companies. As an administrator of the server, you can give yourself access to one.", NewCompany.none("serve.example", mayAdd = false, admin = true))
+        assertEquals(NewCompany.none("serve.example", mayAdd = false), NewCompany.none("serve.example", mayAdd = false, admin = false))
         // None is an answer, unlike a list that cannot be read: there is something to tell a lost answer by.
         held.clear()
         val form = NewCompany(companies(), "grace", first = true)
