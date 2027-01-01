@@ -196,6 +196,32 @@ class ServeSessionTest {
         assertFalse(old in places)
     }
 
+    @Test fun `a server beside the first is remembered only where it says which server it is`() = runBlocking {
+        val beside = { ServeSession(origin, OkHttpClient(), NamedOnly(store), { 0 }) { signedOut++ } }
+        // One that says so is kept, and taken up by the next run.
+        server.enqueue(ok(pair(1)))
+        beside().let { it.signIn("manu", "secret", remember = true); it.isFor("7") }
+        assertEquals("s-1", store.load(origin)?.serverId)
+        assertEquals(listOf(true, "s-1"), beside().let { listOf(it.signedIn, it.serverId) })
+        // One too old to say is signed in to for this run, and nothing of it is written down, nor left from before.
+        server.enqueue(ok(pair(2, of = null)))
+        val old = beside()
+        old.signIn("manu", "secret", remember = true)
+        assertTrue(old.signedIn)
+        assertNull(store.load(origin))
+        assertFalse(beside().signedIn)
+        // A sign-in kept for the address without saying which server it was with is not taken up, so nothing of it is sent.
+        store.save(origin, kept(3, of = null))
+        val next = beside()
+        assertFalse(next.signedIn)
+        server.enqueue(MockResponse().setResponseCode(401))
+        val before = server.requestCount
+        next.call("/api/state")
+        repeat(before) { server.takeRequest() }
+        assertNull(server.takeRequest().getHeader("Authorization"))
+        assertEquals(1, server.requestCount - before)
+    }
+
     @Test fun `asking to be remembered where no one is still signs in, for this run only, and a sign-in can be let go of unasked`() = runBlocking {
         server.enqueue(ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}"""))
         val session = session()

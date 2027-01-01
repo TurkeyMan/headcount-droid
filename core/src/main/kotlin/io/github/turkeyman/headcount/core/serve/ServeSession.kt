@@ -70,6 +70,17 @@ class MemoryCredentialStore : CredentialStore {
     override fun clear(origin: String) { held.remove(origin) }
 }
 
+/**
+ * Keeps in [kept] only a sign-in with a server that said which server it is, and takes up only such a one. For a
+ * server beside the first: what is sent to its address the next time the app runs can then be held to that server,
+ * and is given up when another answers. A sign-in with one too old to say lasts for this run.
+ */
+class NamedOnly(private val kept: CredentialStore) : CredentialStore {
+    override fun load(origin: String) = kept.load(origin)?.takeIf { it.serverId != null }
+    override fun save(origin: String, credentials: Credentials) { if (credentials.serverId != null) kept.save(origin, credentials) else kept.clear(origin) }
+    override fun clear(origin: String) = kept.clear(origin)
+}
+
 class ServeReply(val status: Int, val bytes: ByteArray, private val headers: Map<String, String>) {
     val body: String by lazy { bytes.decodeToString() }
     val ok get() = status in 200..299

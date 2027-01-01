@@ -404,10 +404,44 @@ class LiveCompanyTest {
         assertEquals(null, open().hire())
     }
 
-    private fun open(notes: Notebook? = null, clock: () -> Instant = { Instant.parse("2026-01-01T12:00:00Z") }): LiveCompany = runBlocking {
-        val session = ServeSession(server.url("/").toString().trimEnd('/'), OkHttpClient(), MemoryCredentialStore(), { 0 }) {}
+    private fun open(notes: Notebook? = null, clock: () -> Instant = { Instant.parse("2026-01-01T12:00:00Z") }, at: MockWebServer = server, within: CoroutineScope = scope): LiveCompany = runBlocking {
+        val session = ServeSession(at.url("/").toString().trimEnd('/'), OkHttpClient(), MemoryCredentialStore(), { 0 }) {}
         session.signIn("manu", "secret", remember = false)
-        LiveCompany.open(ServeClient(session), CompanyEntry("acme", "Acme"), scope, clock, ZoneOffset.UTC, notes)
+        LiveCompany.open(ServeClient(session), CompanyEntry("acme", "Acme"), within, clock, ZoneOffset.UTC, notes)
+    }
+
+    @Test fun `what was asked of one server and answered after the reader went to another is not sent again, and changes nothing there`() = runBlocking {
+        // A second server that answers as the first does: the same account, and a company with the same ID.
+        val other = MockWebServer().apply { dispatcher = server.dispatcher; start() }
+        try {
+            for (lost in listOf(false, true)) {
+                val left = CoroutineScope(Dispatchers.Default)
+                val first = open(within = left)
+                val turn = first.turn("ada").first()!!
+                val gate = java.util.concurrent.CountDownLatch(1)
+                held = gate to lost
+                posted.clear()
+                val stop = TurnStop(first).also { it.seen(turn) }
+                val asked = left.launch { stop.stop(turn) }
+                while (posted.none { it.first == "session_interrupt" }) kotlinx.coroutines.delay(10)
+                // The reader goes to the other server while the first still holds its answer: the company left is closed, and the other opens.
+                left.cancel()
+                val second = open(at = other)
+                var reached: Int
+                do { reached = other.requestCount; kotlinx.coroutines.delay(300) } while (reached != other.requestCount)
+                val before = second.snapshot.value
+                posted.clear()
+                // The first server now refuses, or never answers.
+                gate.countDown()
+                asked.join()
+                kotlinx.coroutines.delay(300)
+                assertTrue(asked.isCancelled)
+                // Nothing was asked again of either server, and the company open on the other is as it was.
+                assertEquals("$lost", listOf(0, reached), listOf(posted.size, other.requestCount))
+                assertTrue("$lost", before == second.snapshot.value)
+                assertEquals(TurnStop.State(), TurnStop(second).state.value)
+            }
+        } finally { held = null; other.shutdown() }
     }
 
     @Test fun `what was read is kept between runs, and a chat read since its notice no longer waits`() = runBlocking {
