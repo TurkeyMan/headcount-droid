@@ -641,7 +641,7 @@ class LiveCompany private constructor(
 
     /** The same page of a server that keeps access between companies: one asks, and a manager of the other grants it. */
     private val access: Access get() = kept.access ?: Access({ path -> client.read(id, path) }, { path, body -> client.post(id, path, body) }, id, "this server",
-        { client.companies() }, { now().toEpochMilli() }, zone).also { kept.access = it }
+        { client.companies() }, { to -> Access.Side({ path -> client.read(to.id, path) }, { path, body -> client.post(to.id, path, body) }) }, { now().toEpochMilli() }, zone).also { kept.access = it }
 
     override fun asked(request: String): String? = if (access.offered) { access.look(request); access.page.id } else null
 

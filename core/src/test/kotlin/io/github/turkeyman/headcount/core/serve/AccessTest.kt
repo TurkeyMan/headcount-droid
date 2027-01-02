@@ -39,6 +39,13 @@ class AccessTest {
     // How it takes a change: refusing in these words, or doing it and losing its answer.
     @Volatile private var refuses = emptyMap<String, String>()
     @Volatile private var loses = emptySet<String>()
+    // Whether the person manages the company Openwatt too, which then answers them as it answers its managers; how much
+    // written there waits for this company, how much a request made here says waits for it, and whether a request is
+    // said to have been there already.
+    @Volatile private var manages = false
+    @Volatile private var thereWaits = 0
+    @Volatile private var asksWaiting = 0
+    @Volatile private var again = false
     // What it answers in place of what it holds, where that is not to be read.
     @Volatile private var instead = emptyMap<String, MockResponse>()
 
@@ -49,6 +56,8 @@ class AccessTest {
     private fun written(name: String, server: String?, company: String?, paired: Boolean, chats: Int, waiting: Int, certain: Boolean = true) =
         """{"name":"$name","server":${server?.let { "\"$it\"" }},"company":${company?.let { "\"$it\"" }},"paired":$paired,"chats":$chats,"waiting":$waiting,"since":${if (waiting > 0) "\"2026-12-28T10:00:00Z\"" else "null"},"certain":$certain}"""
     private fun word(body: String, key: String) = Regex("\"$key\":\"([^\"]*)\"").find(body)?.groupValues?.get(1)
+    /** A request between this company and Openwatt as Openwatt is told it. */
+    private fun mirrored(request: String) = request.replace("\"direction\":\"asked\"", "\"direction\":\"received\"").replace("\"company\":\"c-watt\"", "\"company\":\"c-acme\"").replace(Regex("\"waiting\":\\d+"), "\"waiting\":$thereWaits")
     private fun becomes(id: String, was: String, now: String) { requests = requests + (id to requests.getValue(id).replace(was, now)) }
 
     @Before fun start() {
@@ -58,6 +67,15 @@ class AccessTest {
                 if (request.path == "/api/auth/login") return ok("""{"token":"hc_sess_1","expires_at":"2099-01-01T00:00:00Z"}""")
                 if (request.path == "/api/auth/me") return ok("""{"id":7}""")
                 if (request.path == "/api/company-registry") return ok("""{"companies":$companies}""")
+                val beside = request.path.orEmpty().removePrefix("/api/company/watt/")
+                if (manages && beside == "access") return ok("""{"server":"$here","company":"c-watt","address":"","operations":["chat"],"access":[${requests.values.filter { word(it, "company") == "c-watt" }.joinToString(",") { mirrored(it) }}],"chats":[${written("acme", here, "c-acme", false, 1, thereWaits)}]}""")
+                if (manages && beside == "access/grant") {
+                    val granted = request.body.readUtf8()
+                    posted += "watt:access/grant" to granted
+                    val id = word(granted, "request").orEmpty()
+                    becomes(id, "\"state\":\"asked\"", "\"state\":\"active\"")
+                    return ok("""{"access":${mirrored(requests.getValue(id))}}""")
+                }
                 val path = request.path.orEmpty().removePrefix("/api/company/acme/")
                 instead[path]?.let { return it }
                 if (path == "access") return ok("""{"server":"$here","company":"c-acme","address":"","operations":["chat"],"access":[${requests.values.joinToString(",")}],"chats":[${chats.joinToString(",")}]}""")
@@ -72,8 +90,9 @@ class AccessTest {
                 val answer = when (path) {
                     "access/ask" -> {
                         val to = word(body, "server").orEmpty()
-                        requests = requests + ("r-2" to req("r-2", "asked", "asked", to, word(body, "company").orEmpty(), local = to == here, name = word(body, "name").orEmpty(), missing = if (to == here) listOf("grant") else listOf("grant", "check")))
-                        """{"access":${requests.getValue("r-2")},"again":false}"""
+                        requests = requests + ("r-2" to req("r-2", "asked", "asked", to, word(body, "company").orEmpty(), local = to == here, name = word(body, "name").orEmpty(), missing = if (to == here) listOf("grant") else listOf("grant", "check"),
+                            more = ""","deadline":"2027-01-13T10:00:00Z"""").replace("\"waiting\":0", "\"waiting\":$asksWaiting"))
+                        """{"access":${requests.getValue("r-2")},"again":$again}"""
                     }
                     "access/grant" -> { becomes(id, "\"state\":\"asked\"", "\"state\":\"active\""); """{"access":${requests.getValue(id)}}""" }
                     "access/check" -> { becomes(id, "\"identity\":\"claimed\"", "\"identity\":\"checked\""); becomes(id, "\"check\"", "\"their_check\""); """{"access":${requests.getValue(id)}}""" }
@@ -98,7 +117,8 @@ class AccessTest {
         val session = ServeSession(server.url("/").toString().trimEnd('/'), OkHttpClient(), MemoryCredentialStore(), { 0 }) {}
         session.signIn("manu", "secret", remember = false)
         val client = ServeClient(session)
-        Access({ path -> client.read("acme", path) }, { path, body -> client.post("acme", path, body) }, "acme", "this server", { client.companies() }, { clock }, ZoneOffset.UTC)
+        Access({ path -> client.read("acme", path) }, { path, body -> client.post("acme", path, body) }, "acme", "this server", { client.companies() },
+            { to -> Access.Side({ path -> client.read(to.id, path) }, { path, body -> client.post(to.id, path, body) }) }, { clock }, ZoneOffset.UTC)
     }
     private val page by lazy { opened() }
     private fun load(): List<Section> = runBlocking { page.page.load() }
@@ -165,6 +185,54 @@ class AccessTest {
         assertEquals("Ask a company by its IDs", listed().add!!.label)
         assertEquals(Went.Done, went { request.action("Close").run() })
         assertFalse(load().has("Your request to watt"))
+    }
+
+    @Test fun `who manages both companies gives them access with one yes, once both say what was shown`() {
+        manages = true; asksWaiting = 2; thereWaits = 1
+        assertEquals(Went.Done, send(listed().add!!, "to" to "c-watt", "name" to "watt"))
+        val giving = load().first()
+        assertEquals("Give Openwatt and your company access to each other", giving.title)
+        assertEquals(listOf("Openwatt (watt)", "this server, as yours", "acme, on this server", "2 messages written in your company wait for Openwatt, and 1 message written in Openwatt waits for yours. Giving access sends them at once.", "watt"),
+            listOf("Their company", "On", "Your company", "On giving", "You call it").map { giving.info(it).value })
+        assertEquals(listOf("Company ID c-watt", "Company ID c-acme"), listOf(giving.info("Their company").note, giving.info("Your company").note))
+        // Both companies were read for that, and nothing was sent.
+        assertEquals(emptyList<Pair<String, String>>(), posted)
+        // Something changes before the yes: nothing is sent, and the person is shown what is said now.
+        thereWaits = 3
+        assertEquals(Went.Done, went { giving.action("Give access").run() })
+        val anew = load()
+        assertEquals("Something is no longer as you were shown, and nothing was sent. It is shown anew below: look at it again.", anew.first().info("Mind").value)
+        assertTrue(anew[1].info("On giving").value.contains("3 messages written in Openwatt wait for yours"))
+        assertEquals(emptyList<Pair<String, String>>(), posted)
+        // Their yes to that asks as this company and grants as the other, naming the request as the other was told it.
+        assertEquals(Went.Done, went { anew[1].action("Give access").run() })
+        assertEquals(listOf("access/ask" to """{"to":{"server":"$here","company":"c-watt"},"permissions":{"ours":["chat"],"theirs":["chat"]},"name":"watt"}""",
+            "watt:access/grant" to """{"request":"r-2","terms":"t-1"}"""), posted.toList())
+        val given = load()
+        assertFalse(given.any { it.title.startsWith("Give ") })
+        assertFalse(given.first().fields.any { it is Field.Info && it.label == "Mind" })
+        assertEquals("In use", given.titled("Your request to watt").info("State").value)
+    }
+
+    @Test fun `a step that does not come out as shown ends the giving, and what was made by then stays a request to decide about`() {
+        asksWaiting = 2
+        // Whoever does not manage the other company is asked as before.
+        assertEquals(Went.Done, send(listed().add!!, "to" to "c-watt", "name" to ""))
+        val asking = load().first()
+        assertEquals("Ask Openwatt for access", asking.title)
+        assertEquals(Went.Done, went { asking.action("Not now").run() })
+        manages = true
+        assertEquals(Went.Done, send(listed().add!!, "to" to "c-watt", "name" to ""))
+        // The server says the request was there already: it is not this yes that made it, so it is not granted with it.
+        again = true
+        assertEquals(Went.Done, went { load().first().action("Give access").run() })
+        assertEquals(listOf("access/ask"), posted.map { it.first })
+        val now = load()
+        assertEquals("There was a request between the two already, or the server made another than was asked for. It went no further. A request that was made by then is one like any other: " +
+            "what stands is shown below, for you to decide about.", now.first().info("Mind").value)
+        assertEquals(listOf(false, "Asked. Waiting for a manager of theirs to grant it."), listOf(now.any { it.title.startsWith("Give ") }, now[1].info("State").value))
+        // Something stands between the two now, so giving both at once is no longer offered.
+        assertEquals("Ask a company by its IDs", listed().add!!.label)
     }
 
     @Test fun `a request that waits here is shown in full, and a grant names what was shown`() {

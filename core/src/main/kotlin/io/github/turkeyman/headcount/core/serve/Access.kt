@@ -6,6 +6,10 @@
 // Nothing is sent before the person has seen what is asked and of whom, and a grant or a check names exactly what was
 // shown: if that changed meanwhile, the server refuses and the page shows the request anew. A code is a secret while
 // it lasts and is never kept on the phone. What Serve refuses is said in its words.
+//
+// Whoever manages both of two companies of one server is shown all of it once and says yes once for both. Before the
+// yes both companies are only read. After it every step has to come out as was shown, and the first that does not
+// ends it: what was done by then is a request like any other, for a manager to decide about. Nothing is tried twice.
 package io.github.turkeyman.headcount.core.serve
 
 import io.github.turkeyman.headcount.core.Unsent
@@ -34,6 +38,9 @@ import java.time.format.DateTimeFormatter
 
 /** The states of a request that is not over. */
 private val OPEN = setOf("asked", "pending", "granted", "active")
+/** The states of one that is over for good. */
+private val OVER = setOf("refused", "withdrawn", "lapsed", "ended")
+private val CHAT = listOf("chat")
 /** How soon the page is read again: while something is under way, and otherwise. */
 private const val FAST_MS = 3_000L
 private const val SLOW_MS = 15_000L
@@ -41,6 +48,9 @@ private const val SLOW_MS = 15_000L
 private const val KNOWN_MS = 60_000L
 private const val SHOWN_OVER_MS = 30L * 24 * 3600_000
 private const val CHANGED = "The request is no longer what you were shown. It is shown anew below: look at it again."
+private const val ANEW = "Something is no longer as you were shown, and nothing was sent. It is shown anew below: look at it again."
+private const val GONE = "By what the server says now, you can no longer give access for both companies at once. Nothing was sent. Begin again to see what can be done."
+private const val WENT_ON = "It went no further. A request that was made by then is one like any other: what stands is shown below, for you to decide about."
 private val HOUR = DateTimeFormatter.ofPattern("HH:mm")
 private val DAY = DateTimeFormatter.ofPattern("d MMM")
 
@@ -53,12 +63,16 @@ private fun messages(count: Int) = "$count ${if (count == 1) "message" else "mes
  * The page "Other companies" of a server that keeps access between companies. [read] reads what the server says at a
  * path under the company, "access" or "access/" and a request, and [ask] asks it with a POST of a body at such a path,
  * as "access/ask"; both throw as [ServeClient] does. [ownId] is the name the open company has on its server, and [here]
- * what that server goes by, for a person. [others] gives the companies of this server the person can open. [clock] and
- * [zone] say when and where "now" is.
+ * what that server goes by, for a person. [others] gives the companies of this server the person can open. [beside]
+ * gives another of them as its own managers are answered, under the same sign-in; without it nobody gives access for
+ * two companies at once. [clock] and [zone] say when and where "now" is.
  */
 class Access(private val read: suspend (String) -> JsonElement, private val ask: suspend (String, JsonObject) -> JsonElement, private val ownId: String? = null,
-    private val here: String = "this server", private val others: suspend () -> List<CompanyEntry> = { emptyList() },
+    private val here: String = "this server", private val others: suspend () -> List<CompanyEntry> = { emptyList() }, private val beside: ((CompanyEntry) -> Side)? = null,
     private val clock: () -> Long = System::currentTimeMillis, private val zone: ZoneId = ZoneId.systemDefault()) {
+    /** A company as its own managers are answered: [read] and [ask] are for it what those of the page are for the open one. */
+    class Side(val read: suspend (String) -> JsonElement, val ask: suspend (String, JsonObject) -> JsonElement)
+
     /** The other company, as a server names it: its two IDs, the short name and title it goes by there, and where other servers reach its server. */
     private data class Peer(val server: String?, val company: String?, val id: String, val title: String, val address: String?)
     private data class One(val request: String, val received: Boolean, val state: String, val name: String, val local: Boolean, val peer: Peer, val checked: Boolean,
@@ -77,6 +91,14 @@ class Access(private val read: suspend (String) -> JsonElement, private val ask:
     private sealed interface Step
     private class Asking(val to: CompanyEntry?, val company: String, val server: String, val name: String) : Step
     private class AsText(val request: String, val text: String) : Step
+    /**
+     * What the server says of two of its companies before anything is asked, each to its own managers: the server, the
+     * two companies by their lasting IDs, and how much written in each waits for the other.
+     */
+    private data class Shown(val server: String, val us: String, val them: String, val here: Int, val there: Int)
+    /** Giving a company and this one access to each other with one yes, by who manages both; [shown] is what they are asked about. */
+    private class Giving(val to: CompanyEntry, val name: String, val side: Side, val shown: Shown) : Step
+    private class Differs(why: String) : Exception(why)
 
     /** What the server last told. */
     private var said: Said? = null
@@ -242,6 +264,102 @@ class Access(private val read: suspend (String) -> JsonElement, private val ask:
         sure { ask("access/drop", buildJsonObject { put("name", name); server?.let { put("server", it) }; company?.let { put("company", it) } }) }
     }
 
+    // -- giving: one yes for both companies, by who manages both --
+
+    /**
+     * Reads both companies, and says what stands between them. Null where this person cannot give access for both: the
+     * other company answers as it answers no manager, or as another than the one chosen; something is between the two
+     * already, on either side; or what waits is not said.
+     */
+    private suspend fun facts(side: Side, them: String): Shown? = try {
+        val mine = heard().also { said = it }
+        val theirs = taken(try { side.read("access") } catch (_: SerializationException) { throw unread() })
+        fun between(list: Said, company: String) = list.access.filter { it.peer.server == mine.server && it.peer.company == company }
+        fun held(list: Said, company: String) = list.chats.filter { it.certain && it.server == mine.server && it.company == company }.sumOf { it.waiting }
+        if (theirs.server != mine.server || theirs.company != them || mine.company == them || (between(mine, them) + between(theirs, mine.company)).any { it.state !in OVER }) null
+        else Shown(mine.server, mine.company, them, held(mine, them), held(theirs, mine.company))
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+
+    /** The request as it has to be on a side until it is granted: new, of the other company, for chat both ways, and good until the time it was made with. */
+    private fun fresh(one: One?, request: String, received: Boolean, server: String, company: String, deadline: String?) = one != null && one.request == request && one.received == received &&
+        one.state == "asked" && !one.crossed && one.peer.server == server && one.peer.company == company && one.ours == CHAT && one.theirs == CHAT && one.deadline != null && one.deadline == deadline
+
+    /** Begins asking a company that was chosen: as its manager too, where the person is one. Both are read for that, and nothing is sent. */
+    private suspend fun begin(to: CompanyEntry, name: String) {
+        note = null
+        val side = beside?.invoke(to)
+        val shown = side?.let { facts(it, to.uid.orEmpty()) }
+        step = if (side != null && shown != null) Giving(to, name, side, shown) else Asking(to, to.uid.orEmpty(), "", name)
+    }
+
+    /**
+     * The person said yes to what was shown. The server is told what it is told otherwise: asked as this company,
+     * granted as the other. What comes of it is told as it is: nothing is said to be in use that the server does not say is.
+     */
+    private suspend fun give(giving: Giving) {
+        note = null
+        val shown = giving.shown
+        var request: String? = null
+        var began = false
+        try {
+            // Both are read again, as before the person was asked: what they say has to be what was shown.
+            val now = facts(giving.side, shown.them)
+            if (now == null) { step = null; note = GONE; return }
+            if (now != shown) { step = Giving(giving.to, giving.name, giving.side, now); note = ANEW; return }
+            began = true
+            val asked = ask("access/ask", buildJsonObject {
+                putJsonObject("to") { put("server", shown.server); put("company", shown.them) }
+                putJsonObject("permissions") { putJsonArray("ours") { add("chat") }; putJsonArray("theirs") { add("chat") } }
+                if (giving.name.isNotEmpty()) put("name", giving.name)
+            }) as? JsonObject
+            val made = try { one(asked?.get("access")) } catch (_: ServeUnavailable) { throw Differs("The server did not say which request it made.") }
+            request = made.request
+            // Only a request made by this yes is granted with it. One that was there already is somebody else's, and waits as it did.
+            val again = (asked?.get("again") as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+            if (again != false || !made.local || !fresh(made, made.request, false, shown.server, shown.them, made.deadline))
+                throw Differs("There was a request between the two already, or the server made another than was asked for.")
+            // The request lies with both now, and has to be on each side as it was made: nobody has granted it or changed it
+            // meanwhile. What waits for it either way cannot grow from here on, and has to be what was shown.
+            val mine = heard().also { said = it }.access.firstOrNull { it.request == made.request }
+            val theirs = taken(giving.side.read("access")).access.firstOrNull { it.request == made.request }
+            if (mine == null || theirs == null || !fresh(mine, made.request, false, shown.server, shown.them, made.deadline) || mine.terms != made.terms ||
+                !fresh(theirs, made.request, true, shown.server, shown.us, made.deadline)) throw Differs("The request is not on both sides as it was made.")
+            if (mine.waiting != shown.here || theirs.waiting != shown.there) throw Differs("What waits to be sent is no longer what you were shown.")
+            val answer = giving.side.ask("access/grant", buildJsonObject { put("request", made.request); put("terms", theirs.terms) })
+            val granted = try { one((answer as? JsonObject)?.get("access")) } catch (_: ServeUnavailable) { null }
+            if (granted == null || granted.request != made.request || granted.state !in setOf("granted", "active")) throw Differs("Their server did not say that it is granted.")
+            step = null
+            looking = made.request
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            val why = when {
+                e is Differs || Unsent.refused(e) -> (e.message ?: "The server refused it").trimEnd('.') + "."
+                e is ServeRefused || e is ServeUnavailable || e is SerializationException -> "No answer came to one step, so it is not known whether it was done."
+                else -> throw e
+            }
+            step = null
+            request?.let { looking = it }
+            note = "$why ${if (began) WENT_ON else "Nothing was sent."}"
+        }
+    }
+
+    private fun waitingSaid(shown: Shown, theirs: String): String {
+        fun waiting(count: Int, whose: String, forWhom: String) = if (count > 0) "${messages(count)} written in $whose ${if (count == 1) "waits" else "wait"} for $forWhom" else null
+        val release = listOfNotNull(waiting(shown.here, "your company", theirs), waiting(shown.there, theirs, "yours"))
+        return if (release.isEmpty()) "Nothing written in either company waits for it." else "${release.joinToString(", and ")}. Giving access sends ${if (shown.here + shown.there == 1) "it" else "them"} at once."
+    }
+
+    private fun giving(giving: Giving): Section = Section("Give ${giving.to.name} and your company access to each other",
+        "You manage both companies, so your one yes asks as yours and grants as theirs. Nothing is sent until then. Either company can end it at any time.", listOfNotNull(
+        Field.Info("Their company", "${giving.to.name} (${giving.to.id})", "Company ID ${giving.shown.them}"),
+        Field.Info("On", "$here, as yours"),
+        Field.Info("Your company", "${ownId ?: giving.shown.us}, on $here", "Company ID ${giving.shown.us}"),
+        Field.Info("Each may", allows(CHAT, CHAT)),
+        Field.Info("On giving", waitingSaid(giving.shown, giving.to.name)),
+        Field.Info("If it does not get through", "What was done by then stays as a request, which expires within 14 days."),
+        giving.name.takeIf { it.isNotEmpty() }?.let { Field.Info("You call it", it, "Its people are written to as @name:handle.") },
+        Field.Action("Give access") { give(giving) },
+        Field.Action("Not now", "Nothing is sent.") { step = null }))
+
     /** The companies that can be asked without an ID being typed: those of this server the person can open, but for this one and those asked already. */
     private fun choices(): List<CompanyEntry> = known.filter { one -> one.uid != null && one.uid != said?.company && open().none { it.local && it.peer.company == one.uid } }
     private fun endQuestion(one: One) = when (one.ending) {
@@ -331,13 +449,13 @@ class Access(private val read: suspend (String) -> JsonElement, private val ask:
         val chosen = if (choices.isEmpty()) null else Field.Form("Ask a company", listOf(Input.Choice("to", "Company", choices.map { it.uid.orEmpty() to "${it.name} · $here" }), Input.Text("name", "Call it", "As in @name:handle")),
             submit = "Go on", about = "You are shown what is asked before anything is sent.") { typed ->
             val to = choices().firstOrNull { it.uid == typed["to"] } ?: throw IllegalStateException("That company is no longer among those you can open. Choose again.")
-            note = null
-            step = Asking(to, to.uid.orEmpty(), "", typed["name"].orEmpty().trim())
+            begin(to, typed["name"].orEmpty().trim())
             null
         }
         return buildList {
             note?.let { add(Section(fields = listOf(Field.Info("Mind", it)))) }
             (step as? Asking)?.let { add(asking(it, now)) }
+            (step as? Giving)?.let { add(giving(it)) }
             for (one in shown) add(panel(one))
             add(Section("Companies with access", "Each was asked for by a manager of one company and granted by a manager of the other. The people of a company here are written to as @name:handle.", listOf(
                 Field.Table("Companies", live.map { one -> row(one, listOf("On " + where(one), stands(one)) + listOfNotNull(one.waiting.takeIf { it > 0 }?.let { "${messages(it)} waiting here" })) },
