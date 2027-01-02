@@ -176,7 +176,8 @@ class LiveCompany private constructor(
         kept.admin = state.flag("server_admin")
         kept.hires = (state["worker_controls"] as? JsonPrimitive)?.content != "false"
         // Whether the company can be paired with others is asked as it opens, and again once the settings were asked for without it.
-        if (kept.asksPairs && !pairs.offered) { kept.asksPairs = false; pairs.look() }
+        // A server has one of two pages for that: it keeps access between companies, or from before that, pairs of them.
+        if (kept.asksPairs && !access.offered && !pairs.offered) { kept.asksPairs = false; access.look(); if (!access.offered) pairs.look() }
         // Articles change seldom, so they are asked for on the first round and every twelfth after.
         if (kept.round++ % 12 == 0) kept.articles = client.query(id, "search", buildJsonObject { put("in", buildJsonArray { add(JsonPrimitive("kb")) }); put("limit", 200) }).obj()
             .list("articles").map { ArticleSummary(it.text("ref").removePrefix("kb:"), it.text("title"), it.strings("tags"), it.text("updated_at")) }
@@ -638,12 +639,18 @@ class LiveCompany private constructor(
     /** The page on other companies, which only a server that pairs companies has, and only for who manages this one. */
     private val pairs: Pairs get() = kept.pairs ?: Pairs({ client.read(id, "pairs") }, { path, body -> client.post(id, path, body) }, id, { now().toEpochMilli() }, zone).also { kept.pairs = it }
 
+    /** The same page of a server that keeps access between companies: one asks, and a manager of the other grants it. */
+    private val access: Access get() = kept.access ?: Access({ path -> client.read(id, path) }, { path, body -> client.post(id, path, body) }, id, "this server",
+        { client.companies() }, { now().toEpochMilli() }, zone).also { kept.access = it }
+
+    override fun asked(request: String): String? = if (access.offered) { access.look(request); access.page.id } else null
+
     override fun settings(): List<SettingsPage> {
         val pages = liveSettings(client, id, name, kept.admin, now, zone)
-        if (!pairs.offered) { kept.asksPairs = true; return pages }
+        val other = if (access.offered) access.page else if (pairs.offered) pairs.page else { kept.asksPairs = true; return pages }
         // It stands last among the company's own pages, before the server's.
         val after = pages.indexOfLast { it.scope == "Company" } + 1
-        return pages.take(after) + pairs.page + pages.drop(after)
+        return pages.take(after) + other + pages.drop(after)
     }
     override suspend fun mayRaise(): Boolean = kept.admin && mayRaiseLimit { path, body -> client.ask(path, body) }
 
@@ -672,7 +679,8 @@ class LiveCompany private constructor(
     // An answer that is no list is not an empty list: it is not understood, and what was listed before stays.
     override suspend fun notices(): List<Notice> = (client.read(id, "inbox") as? JsonArray ?: throw ServeUnavailable("Serve sent something this app does not understand.")).filterIsInstance<JsonObject>().map { one ->
         Notice(one.text("id"), one.text("body"), ago(one.text("created_at")), clock(one.text("created_at")), one.flag("read"), one.flag("urgent"), one.text("type") == "notice.broadcast", one.flag("cross_company"),
-            (one["origin"] as? JsonObject)?.takeIf { it.text("type") == "conversation" }?.let { "C-" + it.text("id") })
+            (one["origin"] as? JsonObject)?.takeIf { it.text("type") == "conversation" }?.let { "C-" + it.text("id") },
+            (one["target"] as? JsonObject)?.takeIf { it.text("type") == "access" }?.let { (it["id"] as? JsonPrimitive)?.takeIf { id -> id.isString }?.content?.ifEmpty { null } })
     }
 
     override suspend fun readNotices() { client.post(id, "inbox/read") }
@@ -965,6 +973,7 @@ class LiveCompany private constructor(
         var hires = false
         /** The page on other companies, and whether the server is yet to be asked if it has one. */
         var pairs: Pairs? = null
+        var access: Access? = null
         var asksPairs = true
         /** How many posts each chat had when it was last being read. */
         val seen = java.util.concurrent.ConcurrentHashMap<String, Int>()

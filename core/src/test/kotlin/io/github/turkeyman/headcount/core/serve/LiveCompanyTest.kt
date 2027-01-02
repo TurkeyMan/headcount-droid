@@ -170,6 +170,8 @@ class LiveCompanyTest {
     @Volatile private var noWorkers = false
     // Whether the server pairs companies, and so tells whoever manages this one of its pairs.
     @Volatile private var pairing = false
+    // Whether it keeps access between companies instead, and so tells of that.
+    @Volatile private var granting = false
     private val state = """{"me":"manu","stopped":2,"unread":3,
       "decisions":[{"id":"D-7","kind":"decision","from":"@riley","ticket":"T-3","question":"Which way?","options":["Left","Right"],"status":"open","asked_at":"2026-01-01T10:00:00Z","card":"card-1","why_yours":"You own it","context":null}],
       "accounts":[{"name":"main","provider":"claude","windows":[{"key":"k","duration_ms":18000000,"label":"5-hour","used_pct":16.4,"resets_at":"2026-01-01T13:00:00+00:00"},{"key":"f","label":"Fable","used_pct":95,"resets_at":"2026-01-03T12:00:00+00:00"},{"key":"g","label":"Credit","used_pct":40,"resets_at":null}]}],
@@ -256,8 +258,8 @@ class LiveCompanyTest {
                     path == "/api/company/acme/inbox" -> ok(("""[
                         {"id":3,"body":"@ada in C-5:91 \"Planning\": done","created_at":"2026-01-01T11:59:30Z","read":0,"type":"message.posted"},
                         {"id":2,"body":"@ada in C-5:90 \"Planning\": nearly","created_at":"2026-01-01T11:50:00Z","read":0,"type":"message.posted"},
-                        {"id":1,"body":"@morgan signed off T-3","created_at":"2026-01-01T09:00:00Z","read":0,"type":"ticket.signed_off"},
-                        {"id":0,"body":"@ada in C-9:1 \"Old\": seen","created_at":"2026-01-01T08:00:00Z","read":1,"type":"message.posted"},
+                        {"id":1,"body":"@morgan signed off T-3","created_at":"2026-01-01T09:00:00Z","read":0,"type":"ticket.signed_off","target":{"type":"ticket","id":"T-3"}},
+                        {"id":0,"body":"@ada in C-9:1 \"Old\": seen","created_at":"2026-01-01T08:00:00Z","read":1,"type":"message.posted","target":{"type":"access","id":"r-5"}},
                         {"id":-1,"body":"Our T-3 is yours to look at.","created_at":"2025-12-31T08:00:00Z","read":1,"urgent":1,"type":"notice.broadcast","cross_company":1,"origin":{"type":"conversation","id":9}}]""").let { if (marked) it.replace("\"read\":0", "\"read\":1") else it })
                     path == "/api/company/acme/staff/morgan" -> ok("""{"handle":"morgan","dm":"C-5"}""")
                     path == "/api/company/acme/staff/ada" -> ok("""{"handle":"ada","dm":null,"system_prompt":"You are Ada.\n\n## Rules\n\nBe brief and kind.","context":{"personal":[{"key":"k1","summary":"One"}],"positions":[{"slug":"coder","title":"Coder","notes":[{"key":"k2","summary":"Two"}]}],"projects":[{"slug":"web","name":"Web","notes":[]}]},"effort":null,"resolved":{"account":"main","model":"claude-opus-5"},"sessions":[{"id":"S-9","status":"running","turns":4,"cost_usd":1.5,"ticket":"T-3","model":"gpt-sol","created_at":"2026-01-01T10:00:00Z","switching":{"pending":{"model":"gpt-sol","account":"other"},"handover":null}},{"id":"S-8","status":"done","turns":2,"ticket":null,"imported":true}],"active":{"session":"S-9","account":"spare","model":"gpt-sol","effort":{"value":"high","levels":["low","high"],"default_effort":"low","override":"high"}}}""")
@@ -350,6 +352,7 @@ class LiveCompanyTest {
                         if (tool == "conv_post" && "never answered" in posted.last().second) return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
                         ok(if (tool == "worker_spawn") """{"ok":true,"result":{"worker":"@w1","session":"S-12"}}""" else if (tool == "ticket_create") """{"ok":true,"result":"T-9 created and assigned to @ada."}""" else if (tool == "conv_open" && "\"title\"" in posted.last().second) """{"ok":true,"result":"Opened C-12 with @ada, @morgan."}""" else if (tool == "item_set" && "\"reason\"" !in posted.last().second) """{"ok":false,"error":"Say why: @ada works on this."}""" else if (tool == "subscriptions") """{"ok":true,"result":[{"id":4,"target_type":"ticket","target":"T-3","project":null,"unassigned_only":0}]}""" else if (tool == "staff_delete") """{"ok":true,"result":{"files_failed":["D:/homes/gone/notes.md"],"native_unresolved":["thread 7"],"tombstone":1}}""" else if (tool == "search") """{"ok":true,"result":{"articles":[{"ref":"kb:deploy","title":"Deploying","tags":["process"],"updated_at":"2026-01-01"}]}}""" else """{"ok":true,"result":"Posted"}""")
                     }
+                    path == "/api/company/acme/access" && granting -> ok("""{"server":"s-1","company":"c-1","address":"","operations":["chat"],"access":[],"chats":[]}""")
                     path == "/api/company/acme/pairs" && pairing -> ok("""{"server":"s-1","company":"c-1","pairs":[],"chats":[]}""")
                     else -> MockResponse().setResponseCode(404).setBody("""{"error":"Not found"}""")
                 }
@@ -396,6 +399,15 @@ class LiveCompanyTest {
             finally { watching.cancel() }
         }
         assertTrue(company.settings().any { it.id == "pairs" })
+    }
+
+    @Test fun `a server that keeps access between companies shows that page, and not the one on pairs`() {
+        pairing = true; granting = true
+        val company = open()
+        val pages = company.settings()
+        assertEquals(listOf("access"), pages.filter { it.title == "Other companies" }.map { it.id })
+        assertEquals("access", company.asked("r-5"))
+        assertEquals("Company", pages.single { it.id == "access" }.scope)
     }
 
     @Test fun `adding an agent is offered unless the company says its agents are not the reader's to manage`() {
@@ -1092,6 +1104,9 @@ class LiveCompanyTest {
         assertEquals(listOf(true, Address.chat("C-9")), rows.last().let { listOf(it.afar, it.opens) })
         assertNull(rows.first().opens)
         assertEquals(listOf(false, false, false, true, true), rows.map { it.read })
+        // One about a request for access names it. It is shown among the settings only to who has that page.
+        assertEquals(listOf(null, null, null, "r-5", null), rows.map { it.access })
+        assertNull(company.asked("r-5"))
         assertTrue(posted.isEmpty())
         assertEquals(3 to "3 not read", noticesWaiting(rows, 3))
         // The company counts older ones than it lists, and counts no further than it does.
