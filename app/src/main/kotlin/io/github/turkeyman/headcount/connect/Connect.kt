@@ -85,6 +85,7 @@ fun ConnectScreen(model: AppModel) {
             // Signed in: which company.
             serve is AppModel.Serve.SignedIn -> {
                 T("SIGNED IN", style = Hc.type.heading, color = c.ink3)
+                model.known.firstOrNull { it.origin == serve.origin }?.name?.let { T(it, style = Hc.type.strong) }
                 T(serve.origin, style = Hc.type.mono)
                 T("Account ${serve.user}", style = Hc.type.small, color = c.ink2)
                 // No company of this server is theirs: they are told so, and not shown into a workspace with nothing in it.
@@ -96,8 +97,8 @@ fun ConnectScreen(model: AppModel) {
                 }
                 serve.companies.forEach { entry -> Button("Open ${entry.name}", Modifier.fillMaxWidth(), enabled = !model.busy) { scope.launch { model.openCompany(entry) } } }
                 Button("Sign out", Modifier.fillMaxWidth(), enabled = !model.busy) { scope.launch { model.signOut() } }
-                // Going to another Serve leaves this sign-in as it is, to come back to.
-                Button("Use another Serve", Modifier.fillMaxWidth(), enabled = !model.busy) { model.forgetServe() }
+                // Going to another server leaves this sign-in as it is, to come back to.
+                Button("Another server", Modifier.fillMaxWidth(), enabled = !model.busy) { model.forgetServe() }
             }
             // Serve found: who are you.
             serve is AppModel.Serve.Found -> {
@@ -106,29 +107,53 @@ fun ConnectScreen(model: AppModel) {
                     T(serve.origin, Modifier.weight(1f), Hc.type.mono)
                     T("Change", style = Hc.type.small, color = c.accent)
                 }
-                Field(login, { login = it }, "Username or email", keyboard = KeyboardOptions(keyboardType = KeyboardType.Email))
-                Field(password, { password = it }, "Password", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), visual = PasswordVisualTransformation())
-                Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap { remember = !remember }, verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(22.dp).border(Dim.line, c.lineStrong, Shape).background(if (remember) c.selected else c.raised, Shape), contentAlignment = Alignment.Center) {
-                        if (remember) Icon("check", c.selectedInk, size = 16.dp)
+                // The last sign-in here ended because another server answered for it. It is said until someone signs in again, also after a restart.
+                // No password is taken for it until the person says they found out that it is the server they mean.
+                var foundOut by remember(serve.origin) { mutableStateOf(false) }
+                val strayed = model.known.firstOrNull { it.origin == serve.origin }?.strayed == true
+                if (strayed) Callout(Tone.Failed) { T("The server at this address was not the one you signed in to. Find out from whoever runs it what changed before you sign in again.", lines = 6) }
+                if (strayed && !foundOut) Button("I found out: it is the server I mean", Modifier.fillMaxWidth(), enabled = !model.busy) { foundOut = true }
+                else {
+                    Field(login, { login = it }, "Username or email", keyboard = KeyboardOptions(keyboardType = KeyboardType.Email))
+                    Field(password, { password = it }, "Password", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), visual = PasswordVisualTransformation())
+                    Row(Modifier.fillMaxWidth().heightIn(min = Dim.touch).tap { remember = !remember }, verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(22.dp).border(Dim.line, c.lineStrong, Shape).background(if (remember) c.selected else c.raised, Shape), contentAlignment = Alignment.Center) {
+                            if (remember) Icon("check", c.selectedInk, size = 16.dp)
+                        }
+                        Column(Modifier.padding(start = 12.dp)) {
+                            T("Remember me on this phone")
+                            T("Kept in the phone's keystore until you sign out", style = Hc.type.small, color = c.ink2)
+                        }
                     }
-                    Column(Modifier.padding(start = 12.dp)) {
-                        T("Remember me on this phone")
-                        T("Kept in the phone's keystore until you sign out", style = Hc.type.small, color = c.ink2)
+                    // After too many wrong passwords a Serve says how long to wait, and answers nothing sooner: the button waits with it.
+                    var clock by remember { mutableStateOf(System.currentTimeMillis()) }
+                    val wait = ((model.signInFrom - clock + 999) / 1000).coerceAtLeast(0)
+                    LaunchedEffect(model.signInFrom) { while (System.currentTimeMillis() < model.signInFrom) { clock = System.currentTimeMillis(); delay(500) }; clock = System.currentTimeMillis() }
+                    Button(if (model.busy) "Signing in…" else if (wait > 0) "Try again in ${if (wait >= 120) "${(wait + 59) / 60} min" else "$wait s"}" else "Sign in", Modifier.fillMaxWidth(), primary = true,
+                        enabled = !model.busy && wait == 0L && login.isNotBlank() && password.isNotEmpty()) {
+                        scope.launch { if (model.signIn(login.trim(), password, remember)) password = "" }
                     }
-                }
-                // After too many wrong passwords a Serve says how long to wait, and answers nothing sooner: the button waits with it.
-                var clock by remember { mutableStateOf(System.currentTimeMillis()) }
-                val wait = ((model.signInFrom - clock + 999) / 1000).coerceAtLeast(0)
-                LaunchedEffect(model.signInFrom) { while (System.currentTimeMillis() < model.signInFrom) { clock = System.currentTimeMillis(); delay(500) }; clock = System.currentTimeMillis() }
-                Button(if (model.busy) "Signing in…" else if (wait > 0) "Try again in ${if (wait >= 120) "${(wait + 59) / 60} min" else "$wait s"}" else "Sign in", Modifier.fillMaxWidth(), primary = true,
-                    enabled = !model.busy && wait == 0L && login.isNotBlank() && password.isNotEmpty()) {
-                    scope.launch { if (model.signIn(login.trim(), password, remember)) password = "" }
                 }
             }
             // Where is Serve.
             else -> {
-                T("YOUR SERVE", style = Hc.type.heading, color = c.ink3)
+                // The servers this phone knows, each with the companies to open there or its sign-in.
+                if (model.known.isNotEmpty()) {
+                    T("YOUR SERVERS", style = Hc.type.heading, color = c.ink3)
+                    for (one in model.known) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                T(one.label, style = Hc.type.strong)
+                                T(if (one.user == null) "${one.host} · not signed in" else one.host, style = Hc.type.small, color = c.ink2)
+                            }
+                            T("Forget", Modifier.heightIn(min = Dim.touch).tap(label = "Forget ${one.label}") { if (!model.busy) scope.launch { model.forget(one) } }.padding(start = 12.dp), Hc.type.small, c.accent)
+                        }
+                        // Signed in with no company there: its page says so, and what can be done about it.
+                        for (door in model.doorsOf(one)) Button(door.company?.let { "Open ${it.name}" } ?: if (door.signedIn) "Look again" else "Sign in", Modifier.fillMaxWidth(), enabled = !model.busy) { scope.launch { model.goTo(door) } }
+                    }
+                    Line()
+                }
+                T(if (model.known.isEmpty()) "YOUR SERVE" else "ANOTHER SERVER", style = Hc.type.heading, color = c.ink3)
                 Field(address, { address = it }, "Address", hint = "headcount.example.com", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
                 T("For a Serve on your computer, run adb reverse tcp:4780 tcp:4780 and enter localhost:4780.", style = Hc.type.small, color = c.ink2, lines = 3)
                 Button(if (model.busy) "Looking…" else "Continue", Modifier.fillMaxWidth(), primary = true, enabled = !model.busy && address.isNotBlank()) { scope.launch { model.findServe(address) } }

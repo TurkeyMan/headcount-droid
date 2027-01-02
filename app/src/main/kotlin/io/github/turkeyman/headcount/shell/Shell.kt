@@ -84,7 +84,7 @@ import io.github.turkeyman.headcount.core.articleForm
 import io.github.turkeyman.headcount.core.newChatForm
 import io.github.turkeyman.headcount.core.workerForm
 import androidx.compose.runtime.rememberCoroutineScope
-import io.github.turkeyman.headcount.core.serve.CompanyEntry
+import io.github.turkeyman.headcount.core.serve.Door
 import io.github.turkeyman.headcount.core.serve.NewCompany
 import io.github.turkeyman.headcount.core.model.Address
 import io.github.turkeyman.headcount.core.model.Snapshot
@@ -119,12 +119,14 @@ private enum class Over { None, Search, Limits, Views, Settings }
 
 /**
  * The app once a company is open. [theme] and [onTheme] are the colour scheme choice ("system", "slate", "midnight");
- * [others] are the other companies the person may open and [onSwitch] goes to one. [onLeave] leaves the company.
+ * [others] are the other companies the person may open, on this server and on the others the phone knows, and
+ * [onSwitch] goes to one. [server] is what the server of this company is called, and [onServer] leaves the company
+ * for the list of servers and the address of another. [onLeave] leaves the company.
  * Where the person may add a company to the server, [newCompany] gives the form for it and [onMade] opens what it made.
  */
 @Composable
-fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (String) -> Unit, others: List<CompanyEntry>, onSwitch: (CompanyEntry) -> Unit, onSignInAgain: () -> Unit, failed: String? = null,
-    newCompany: (() -> NewCompany?)? = null, onMade: (NewCompany.Made) -> Unit = {}, onLeave: () -> Unit) {
+fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (String) -> Unit, others: List<Door>, onSwitch: (Door) -> Unit, onSignInAgain: () -> Unit, failed: String? = null,
+    server: String? = null, onServer: (() -> Unit)? = null, newCompany: (() -> NewCompany?)? = null, onMade: (NewCompany.Made) -> Unit = {}, onLeave: () -> Unit) {
     val now by company.snapshot.collectAsStateWithLifecycle()
     var over by rememberSaveable { mutableStateOf(Over.None) }
     val showing = workspace.showing
@@ -158,7 +160,7 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
             Over.Limits -> Sheet("Usage limits", { over = Over.None }) { LimitsDetail(now) { over = Over.None; workspace.show(Address.limits) } }
             Over.Views -> Sheet("Open", { over = Over.None }) { OpenViews(now, workspace) { over = Over.None } }
             Over.Settings -> Sheet("Settings", { over = Over.None }) { Settings(company, theme, onTheme, others, { over = Over.None; onSwitch(it) }, { over = Over.None; onSignInAgain() }, pages, { pageId = it.id },
-                onNewCompany = newCompany?.let { make -> { adding = make() } }) { over = Over.None; onLeave() } }
+                onNewCompany = newCompany?.let { make -> { adding = make() } }, server = server, onServer = onServer?.let { go -> { over = Over.None; go() } }) { over = Over.None; onLeave() } }
         }
         pages.firstOrNull { it.id == pageId }?.let { page -> SettingsPageScreen(page, workspace) { pageId = null } }
         workspace.form?.let { form -> FormScreen(form) { done -> workspace.formDone(done) } }
@@ -355,19 +357,20 @@ private fun OpenViews(now: Snapshot, workspace: Workspace, onDone: () -> Unit) {
 }
 
 @Composable
-private fun Settings(company: Company, theme: String, onTheme: (String) -> Unit, others: List<CompanyEntry>, onSwitch: (CompanyEntry) -> Unit, onSignInAgain: () -> Unit, pages: List<SettingsPage>, onPage: (SettingsPage) -> Unit, onNewCompany: (() -> Unit)? = null, onLeave: () -> Unit) {
+private fun Settings(company: Company, theme: String, onTheme: (String) -> Unit, others: List<Door>, onSwitch: (Door) -> Unit, onSignInAgain: () -> Unit, pages: List<SettingsPage>, onPage: (SettingsPage) -> Unit, onNewCompany: (() -> Unit)? = null, server: String? = null, onServer: (() -> Unit)? = null, onLeave: () -> Unit) {
     val c = Hc.colors
     Column(Modifier.verticalScroll(rememberScrollState())) {
         SectionTitle("Company")
         Column(Modifier.padding(horizontal = Dim.pad)) {
             T(company.name, style = Hc.type.strong)
-            T(if (company.isSample) "A made-up company. Nothing here is real or saved." else "Signed in as @${company.me.handle}", style = Hc.type.small, color = c.ink2, lines = 2)
+            T(if (company.isSample) "A made-up company. Nothing here is real or saved." else "Signed in as @${company.me.handle}" + (server?.let { " on $it" } ?: ""), style = Hc.type.small, color = c.ink2, lines = 2)
         }
-        // Another company is one tap away; what was open in this one is left behind with it.
-        // An administrator of a server that takes another company adds one from here too.
-        if (others.isNotEmpty() || onNewCompany != null) Column(Modifier.padding(start = Dim.pad, end = Dim.pad, top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (other in others) Button("Switch to ${other.name}", Modifier.fillMaxWidth()) { onSwitch(other) }
+        // Another company is one tap away, on this server or another the phone knows; what was open in this one is
+        // left behind with it. An administrator of a server that takes another company adds one from here too.
+        if (others.isNotEmpty() || onNewCompany != null || onServer != null) Column(Modifier.padding(start = Dim.pad, end = Dim.pad, top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (other in others) Button(other.says, Modifier.fillMaxWidth()) { onSwitch(other) }
             if (onNewCompany != null) Button("New company…", Modifier.fillMaxWidth(), onTap = onNewCompany)
+            if (onServer != null) Button("Another server…", Modifier.fillMaxWidth(), onTap = onServer)
         }
         SettingsIndex(pages, onPage)
         SectionTitle("Appearance")
