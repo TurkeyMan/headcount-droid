@@ -151,6 +151,12 @@ interface Company {
     /** The pages of settings this person may open, in the order they are listed. */
     fun settings(): List<SettingsPage>
 
+    /**
+     * Has the request for access [request] shown in full among the settings, as for a notice about it. Gives the id of
+     * the page it is on, or null where this person has no such page: only who manages the company does.
+     */
+    fun asked(request: String): String? = null
+
     /** Whether the reader can change how many agents may work at once, on the settings page "running". False where that is not known. */
     suspend fun mayRaise(): Boolean = false
 

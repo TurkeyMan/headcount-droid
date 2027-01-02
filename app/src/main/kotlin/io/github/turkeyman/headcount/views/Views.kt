@@ -145,7 +145,7 @@ import kotlinx.coroutines.withContext
 
 /** The view at [address], under its bar: back, what it is, the open views, close. */
 @Composable
-fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Workspace, onViews: () -> Unit) {
+fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Workspace, onPage: (String) -> Unit, onViews: () -> Unit) {
     val c = Hc.colors
     val described = now.describe(address)
     val open: (Address) -> Unit = { workspace.show(it) }
@@ -185,7 +185,7 @@ fun ViewScreen(company: Company, now: Snapshot, address: Address, workspace: Wor
                     Address.Kind.Stopped -> StoppedView(company, open)
                     Address.Kind.Cost -> CostView(company, address.id, open)
                     Address.Kind.Limits -> LimitsView(company, now)
-                    Address.Kind.Notices -> NoticesView(company, now, workspace, open)
+                    Address.Kind.Notices -> NoticesView(company, now, workspace, open, onPage)
                     null -> Missing(address)
                 }
             }

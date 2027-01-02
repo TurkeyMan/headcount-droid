@@ -9,8 +9,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.long
 
+/**
+ * A company of a server. [id] and [name] are what it is called, and may change or be taken by another; [uid] is what
+ * it is known by for good, on any server. A server too old to say gives no [uid].
+ */
 @Serializable
-data class CompanyEntry(val id: String, val name: String)
+data class CompanyEntry(val id: String, val name: String, val uid: String? = null)
 
 /** Serve carried out the request and refused it, with its reason in words. [code] is its name for the reason, where it gives one. */
 class ServeRefused(message: String, val status: Int, val code: String? = null) : Exception(message)

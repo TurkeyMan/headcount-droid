@@ -57,7 +57,7 @@ import kotlinx.coroutines.launch
 private const val AGAIN_MS = 15_000L
 
 @Composable
-fun NoticesView(company: Company, now: Snapshot, workspace: Workspace, open: (Address) -> Unit) {
+fun NoticesView(company: Company, now: Snapshot, workspace: Workspace, open: (Address) -> Unit, onPage: (String) -> Unit) {
     val c = Hc.colors
     val scope = rememberCoroutineScope()
     val list = remember(company) { NoticeList(company) }
@@ -80,14 +80,15 @@ fun NoticesView(company: Company, now: Snapshot, workspace: Workspace, open: (Ad
             read.failed?.let { Callout(Tone.Failed) { T("Not up to date: $it", lines = 4) } }
             facts?.let { T(it, style = Hc.type.small, color = c.ink2) }
             val (some, says) = noticesListed(rows, now.unreadNotices, shown == "unread")
-            for (one in some) NoticeRow(one, open)
+            // A request for access is among the settings of the company, which are opened at it.
+            for (one in some) NoticeRow(one, open) { request -> company.asked(request)?.let(onPage) }
             says?.let { T(it, color = c.ink3, lines = 3) }
         }
     }
 }
 
 @Composable
-private fun NoticeRow(one: Notice, open: (Address) -> Unit) {
+private fun NoticeRow(one: Notice, open: (Address) -> Unit, onRequest: (String) -> Unit) {
     val c = Hc.colors
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.width(72.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -104,6 +105,7 @@ private fun NoticeRow(one: Notice, open: (Address) -> Unit) {
             if (one.afar) T(one.text, style = style, lines = 40) else RefText(one.text, open, style = style)
             // The chat it came out of is one of ours even then, as the company names it from its own records.
             one.opens?.let { chat -> T("Open the chat", Modifier.tap { open(chat) }, Hc.type.small.copy(fontWeight = FontWeight.SemiBold), c.accent) }
+            one.access?.let { request -> T("Open the request", Modifier.tap { onRequest(request) }, Hc.type.small.copy(fontWeight = FontWeight.SemiBold), c.accent) }
         }
     }
 }

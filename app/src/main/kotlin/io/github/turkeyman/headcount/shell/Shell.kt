@@ -150,7 +150,7 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
 
     Box(Modifier.fillMaxSize().background(Hc.colors.panel)) {
         if (showing == null) Navigator(company, now, workspace, failed, news, onSearch = { over = Over.Search }, onLimits = { over = Over.Limits }, onSettings = { over = Over.Settings }, onFull = { pageId = "running" })
-        else ViewScreen(company, now, showing, workspace, onViews = { over = Over.Views })
+        else ViewScreen(company, now, showing, workspace, onPage = { pageId = it }, onViews = { over = Over.Views })
 
         when (over) {
             Over.None -> {}
@@ -160,7 +160,8 @@ fun Shell(company: Company, workspace: Workspace, theme: String, onTheme: (Strin
             Over.Settings -> Sheet("Settings", { over = Over.None }) { Settings(company, theme, onTheme, others, { over = Over.None; onSwitch(it) }, { over = Over.None; onSignInAgain() }, pages, { pageId = it.id },
                 onNewCompany = newCompany?.let { make -> { adding = make() } }) { over = Over.None; onLeave() } }
         }
-        pages.firstOrNull { it.id == pageId }?.let { page -> SettingsPageScreen(page, workspace) { pageId = null } }
+        // A page the server came to offer only after the settings were first listed is found among them as they now are.
+        remember(company, pageId) { pageId?.let { id -> pages.firstOrNull { it.id == id } ?: company.settings().firstOrNull { it.id == id } } }?.let { page -> SettingsPageScreen(page, workspace) { pageId = null } }
         workspace.form?.let { form -> FormScreen(form) { done -> workspace.formDone(done) } }
         // The agent that was added is met in its chat.
         workspace.hiring?.let { form -> HireScreen(form, onAdded = { handle -> workspace.hiring = null; workspace.show(Address.chatWith(handle)) }) { workspace.hiring = null } }
